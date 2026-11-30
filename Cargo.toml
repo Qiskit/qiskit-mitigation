@@ -13,7 +13,7 @@ crate-type = ["cdylib"]
 [dependencies]
 # `extension-module` is enabled by maturin (see `[tool.maturin].features`), so that a plain
 # `cargo test` or `cargo clippy` still links against libpython.
-pyo3 = { version = "0.29.0", features = ["abi3-py311"] }
+pyo3 = { version = "0.29.0", features = ["abi3-py310"] }
 numpy = "0.29"
 num-complex = "0.4"
 nalgebra = "0.35"
