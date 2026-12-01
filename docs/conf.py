@@ -21,9 +21,9 @@ from importlib.metadata import version as metadata_version
 sys.path.insert(0, os.path.abspath(".."))
 
 project = "Qiskit mitigation"
-project_copyright = "2026, Qiskit addons team"
+project_copyright = "2026, Qiskit Mitigation team"
 description = "Tools for handling errors during quantum computation."
-author = "Qiskit addons team"
+author = "Qiskit Mitigation team"
 language = "en"
 release = metadata_version("qiskit-mitigation")
 
@@ -103,7 +103,6 @@ intersphinx_mapping = {
     "scipy": ("https://docs.scipy.org/doc/scipy/", None),
     "qiskit": ("https://quantum.cloud.ibm.com/docs/api/qiskit/", None),
     "qiskit_ibm_runtime": ("https://qiskit.github.io/qiskit-ibm-runtime/", None),
-    "qiskit_addon_utils": ("https://qiskit.github.io/qiskit-addon-utils/", None),
     "pauli_prop": ("https://qiskit.github.io/pauli-prop/", None),
     "rustworkx": ("https://www.rustworkx.org/", None),
     "qiskit-aer": ("https://qiskit.github.io/qiskit-aer", None),

@@ -53,7 +53,7 @@ def get_extremal_eigenvalue(
     returns its most-negative eigenvalue. Because such an operator has a spectrum that is symmetric
     about zero, the magnitude of that eigenvalue is the operator's spectral norm ``||C||`` (its
     largest eigenvalue in absolute value) -- take ``abs()`` of the result if that is what you need.
-    In this addon it is used to evaluate the commutator-norm error bound ``||[E, O]||`` for an error
+    In this package it is used to evaluate the commutator-norm error bound ``||[E, O]||`` for an error
     Pauli ``E`` and observable ``O``.
 
     This exploits how a sum of Paulis lives in a space of dimension ``2^(p + c)``, where ``p`` is the
