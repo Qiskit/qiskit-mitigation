@@ -19,7 +19,7 @@
 from __future__ import annotations
 
 import logging
-from typing import NamedTuple
+from typing import NamedTuple, Self
 
 import numpy as np
 from qiskit import QuantumCircuit
@@ -130,7 +130,7 @@ class LightCone(NamedTuple):
         return commutes_bool
 
     @classmethod
-    def initialize_from_pauli(cls, circuit: QuantumCircuit, pauli: Pauli) -> LightCone:
+    def initialize_from_pauli(cls, circuit: QuantumCircuit, pauli: Pauli) -> Self:
         """Initialize a LightCone assuming the given pauli is measured on the given circuit.
 
         Args:
@@ -154,7 +154,7 @@ class LightCone(NamedTuple):
         *,
         measure_active: bool = False,
         measure_all: bool = False,
-    ) -> LightCone:
+    ) -> Self:
         """Initialize a LightCone using the measurement gates inside the circuit.
 
         Args:
