@@ -845,13 +845,15 @@ class TestPECPrepare(unittest.TestCase):
         self.assertEqual(len(program.items), 1)
 
     def test_prepare_with_pass_manager(self):
-        """Passing ``pass_manager`` to ``prepare`` should run it on the template circuit."""
+        """Passing ``post_boxing_transpilation`` to ``prepare`` should run it on the template circuit."""
         pec = PEC()
         qc = _simple_circuit()
         obs = [SparsePauliOp("ZZ")]
         noise_map = self._noise_maps_for_circuit(qc)
         pm = PassManager([AddPostCircuitNonMarkovianErrorChecks(x_pulse_type="rx")])
-        program = pec.prepare(qc, obs, parameters=None, pass_manager=pm, noise_maps=noise_map)
+        program = pec.prepare(
+            qc, obs, parameters=None, post_boxing_transpilation=pm, noise_maps=noise_map
+        )
         template_circuit = program.items[0].circuit
         reg_names = [reg.name for reg in template_circuit.cregs]
         self.assertIn("_meas", reg_names)

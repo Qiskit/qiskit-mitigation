@@ -177,7 +177,7 @@ class PEC(MitigationTask):
         trex: TREX | None = None,
         quantum_program: QuantumProgram | None = None,
         trim_measurements: bool = False,
-        pass_manager: PassManager | None = None,
+        post_boxing_transpilation: PassManager | None = None,
         *,
         noise_maps: dict[str, PauliLindbladMap] | None = None,
         scale_randomizations_by_gamma: bool = True,
@@ -197,7 +197,7 @@ class PEC(MitigationTask):
         of the observables. Otherwise, every parameter will be executed for each observable (outer
         product of the parameters and observables). Note that the post-processing of an outer
         product is usually faster.
-        If a ``pass_manager`` is provided, it is executed on the template circuit after boxing and
+        If a ``post_boxing_transpilation`` is provided, it is executed on the template circuit after boxing and
         building the template circuit, and the transpiled circuit is used as the template in the
         created program item.
 
@@ -221,7 +221,7 @@ class PEC(MitigationTask):
                     (:func:`~qiskit_mitigation.find_combined_unique_layers` or
                     :meth:`~qiskit_mitigation.MitigationTask.find_unique_layers`) if and only if
                     ``trim_measurements=True`` is passed to ``prepare``, and pass the same observables.
-            pass_manager: A pass manager to transpile the template circuit created for the
+            post_boxing_transpilation: A pass manager to transpile the template circuit created for the
                 quantum program. Note that this pass manager runs on the circuit **after** boxing
                 and building the template circuit. If ``None``, no transpilation is applied to the
                 template circuit.
@@ -281,8 +281,8 @@ class PEC(MitigationTask):
         self.boxed_circuit = boxed_circuit
         # Build the template and the samplex
         template, samplex = build(boxed_circuit)
-        if pass_manager is not None:
-            template = self._run_pass_manager(template, pass_manager)
+        if post_boxing_transpilation is not None:
+            template = self._run_pass_manager(template, post_boxing_transpilation)
 
         # Prepare samplex_arguments
         samplex_arguments, shape = self._create_samplex_arguments(samplex, boxed_circuit)

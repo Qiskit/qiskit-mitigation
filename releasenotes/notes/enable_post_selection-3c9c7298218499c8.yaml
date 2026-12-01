@@ -1,7 +1,7 @@
 ---
 features:
   - |
-    Added a ``pass_manager`` argument to the ``prepare()`` method of :class:`.MitigationTask`,
+    Added a ``post_boxing_transpilation`` argument to the ``prepare()`` method of :class:`.MitigationTask`,
     :class:`.PEC`, :class:`.GateFolding` and :class:`.PEA`. If given, the pass manager runs on the
     template circuit after boxing and building it, and the transpiled circuit is used as the template of
     the created program item.

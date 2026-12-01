@@ -1329,7 +1329,7 @@ class TestMitigationTaskPrepare(unittest.TestCase):
         self.assertEqual(len(program.items), 1)
 
     def test_prepare_with_pass_manager(self):
-        """Passing ``pass_manager`` to ``prepare`` should run it on the template circuit."""
+        """Passing ``post_boxing_transpilation`` to ``prepare`` should run it on the template circuit."""
         task = MitigationTask()
         mock_pm = MagicMock(spec=PassManager)
         dummy_transpiled_circuit = QuantumCircuit(2)
@@ -1338,7 +1338,9 @@ class TestMitigationTaskPrepare(unittest.TestCase):
         with patch.object(
             MitigationTask, "_run_pass_manager", wraps=MitigationTask._run_pass_manager
         ) as mock_run_pm:
-            program = task.prepare(self.circuit, self.obs, parameters=None, pass_manager=mock_pm)
+            program = task.prepare(
+                self.circuit, self.obs, parameters=None, post_boxing_transpilation=mock_pm
+            )
             mock_run_pm.assert_called_once()
             template_arg, pm_arg = mock_run_pm.call_args[0]
             self.assertIsInstance(template_arg, QuantumCircuit)
@@ -1347,16 +1349,20 @@ class TestMitigationTaskPrepare(unittest.TestCase):
         self.assertIs(program.items[0].circuit, dummy_transpiled_circuit)
 
     def test_prepare_with_invalid_pass_manager_raises(self):
-        """Passing an invalid ``pass_manager`` to ``prepare`` should raise TypeError."""
+        """Passing an invalid ``post_boxing_transpilation`` to ``prepare`` should raise TypeError."""
         task = MitigationTask()
         with self.assertRaises(TypeError):
-            task.prepare(self.circuit, self.obs, parameters=None, pass_manager="not_a_pm")
+            task.prepare(
+                self.circuit, self.obs, parameters=None, post_boxing_transpilation="not_a_pm"
+            )
 
     def test_prepare_with_post_circuit_error_checks_pass(self):
         """Test ``prepare`` with a real pass manager containing ``AddPostCircuitNonMarkovianErrorChecks``."""
         task = MitigationTask()
         pm = PassManager([AddPostCircuitNonMarkovianErrorChecks(x_pulse_type="rx")])
-        program = task.prepare(self.circuit, self.obs, parameters=None, pass_manager=pm)
+        program = task.prepare(
+            self.circuit, self.obs, parameters=None, post_boxing_transpilation=pm
+        )
         template_circuit = program.items[0].circuit
         reg_names = [reg.name for reg in template_circuit.cregs]
         self.assertIn("_meas", reg_names)
