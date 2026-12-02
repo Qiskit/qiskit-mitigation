@@ -46,11 +46,13 @@ jobs:
           cd samplomatic
           git rev-parse HEAD
           python -m build --wheel
+      # The pin replaces the whole requirement, so it must repeat the `visualization` extra of the
+      # `qiskit` dependency in `pyproject.toml`.
       - name: Pin development versions
         shell: bash
         run: >-
           extremal-python-dependencies pin-dependencies --inplace
-          "qiskit @ file:$(realpath qiskit/dist/*.whl)"
+          "qiskit[visualization] @ file:$(realpath qiskit/dist/*.whl)"
           "samplomatic @ file:$(realpath samplomatic/dist/*.whl)"
       - name: Test using tox environment
         run: |

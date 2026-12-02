@@ -25,7 +25,12 @@ classifiers = [
 requires-python = ">=3.11"
 
 dependencies = [
-    "qiskit>=2.3.0, <3",
+    # The `visualization` extra provides `pylatexenc`, which the matplotlib circuit drawer used by
+    # `qiskit_mitigation.slc.visualization.render_bounds` requires.
+    # Qiskit 2.6.0 builds mimalloc with the initial-exec TLS model, which leaves too little of glibc's
+    # static TLS reserve for the libgomp that qiskit-aer (required by `pauli-prop`) bundles ("cannot
+    # allocate memory in static TLS block").  Fixed in 2.6.1 by Qiskit/qiskit#17253.
+    "qiskit[visualization]>=2.3.0, !=2.6.0, <3",
     "samplomatic>=0.21",
     "numpy>=2.0.0",
     "scipy>=1.13",
@@ -45,7 +50,6 @@ basetest = [
     "pytest-cov>=5.0",
     "pytest-subtests>=0.14",
     "ddt>=1.7.2",
-    "pylatexenc",
 ]
 test = [
     "qiskit-mitigation[basetest]",
@@ -66,8 +70,6 @@ lint = [
 notebook-dependencies = [
     "qiskit-mitigation",
     "qiskit-ibm-runtime>=0.49.0",
-    "matplotlib",
-    "pylatexenc",
 ]
 docs = [
     "qiskit-mitigation[notebook-dependencies]",
