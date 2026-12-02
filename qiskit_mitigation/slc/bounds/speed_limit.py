@@ -248,6 +248,7 @@ def tighten_with_speed_limit(
     Raises:
         NotImplementedError: when the ``observable`` contains more than a single Pauli term. If you
             run into this, you will need to call this function for each target Pauli separately.
+        TypeError: when the ``observable`` is not one of the supported types.
         ValueError: when encountering a gate that acts on more than 2 qubits.
     """
     if not isinstance(observable, Pauli):

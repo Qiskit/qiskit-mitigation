@@ -276,6 +276,7 @@ def compute_forward_bounds(
     Raises:
         NotImplementedError: when the ``observable`` contains more than a single Pauli term. If you
             run into this, you will need to call this function for each target Pauli separately.
+        TypeError: when the ``observable`` is not one of the supported types.
     """
     if not isinstance(observable, Pauli):
         if len(observable) != 1:
