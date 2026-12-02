@@ -30,6 +30,13 @@ To run:
 $ tox -e lint
 ```
 
+The Rust extension in [`src/`](../src/) is not covered by `tox -e lint`.  The [lint workflow](../.github/workflows/lint.yml) checks it separately, and the same checks can be run locally:
+
+```sh
+$ cargo fmt --all -- --check
+$ cargo clippy --all-targets --locked -- -D warnings
+```
+
 ## Style environment
 
 The command `tox -e style` will apply automated style fixes.  This includes:
