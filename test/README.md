@@ -21,6 +21,7 @@ The `lint` environment ensures that the code meets basic coding standards, inclu
 - [mypy] type annotation checker
 - [pylint] checks for a small set of additional rules
 - Alt-text validation of images in docstrings via `sphinx-alt-text-validator`
+- Spell checking with [typos], as configured in [`pyproject.toml`]
 
 The ruff and pylint passes are applied also to [Jupyter] notebooks under [`docs/`](../docs/) (via [nbqa]).  Notebooks are linted and format-checked but are not executed.
 
@@ -98,6 +99,7 @@ $ tox -e docs-clean
 [`pyproject.toml`]: ../pyproject.toml
 [mypy]: https://mypy.readthedocs.io/en/stable/
 [ruff]: https://github.com/astral-sh/ruff
+[typos]: https://github.com/crate-ci/typos
 [pylint]: https://github.com/PyCQA/pylint
 [nbqa]: https://github.com/nbQA-dev/nbQA
 [Jupyter]: https://jupyter.org/
