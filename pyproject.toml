@@ -98,6 +98,51 @@ locked = true
 profile = "release"
 module-name = "qiskit_mitigation.slc._accelerate"
 
+# The extension is built abi3 (`pyo3`'s `abi3-py311` feature in `Cargo.toml`), so cibuildwheel
+# collapses each platform down to a single `cp311-abi3` wheel, which it then tests under every
+# supported Python.
+[tool.cibuildwheel]
+manylinux-x86_64-image = "manylinux_2_28"
+manylinux-aarch64-image = "manylinux_2_28"
+build = ["cp3??-*"]
+skip = [
+    "cp315-*",  # not yet supported
+    "*-win32",
+    "*_i686",
+    "*_universal2",
+    "*-musllinux_*",
+]
+test-extras = ["test"]
+# `qiskit-aer` (required by `pauli-prop`) publishes no CPython 3.14 wheel for Linux aarch64 (latest
+# 0.17.2), and building it from source fails in the manylinux container for lack of BLAS. This only
+# skips *testing* there: the wheel is the same `cp311-abi3` one that is tested on 3.11-3.13. Drop
+# this once a `qiskit-aer` release ships `cp314-manylinux_*_aarch64` wheels.
+test-skip = ["cp314-manylinux_aarch64"]
+# The tests must import the installed wheel, not the source tree: `test/` is a package, so running
+# pytest on `{project}/test` would put `{project}` on `sys.path`, and the source tree (which has no
+# compiled extension) would shadow the wheel.  `test-sources` copies `test/` into cibuildwheel's
+# scratch directory instead, where the test command runs.  The doctests under `qiskit_mitigation/`
+# are not collected (`-p no:doctest`): they need the source tree, and stay owned by the `coverage`
+# tox environment.
+test-sources = ["test"]
+test-command = "python -m pytest -p no:doctest test"
+environment = 'RUSTUP_TOOLCHAIN="stable"'
+
+[tool.cibuildwheel.linux]
+# The manylinux containers do not have Rust.
+before-all = "curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y"
+environment = 'PATH="$PATH:$HOME/.cargo/bin" CARGO_NET_GIT_FETCH_WITH_CLI="true" RUSTUP_TOOLCHAIN="stable"'
+repair-wheel-command = "auditwheel repair -w {dest_dir} {wheel} && pipx run abi3audit --strict --report {wheel}"
+
+[tool.cibuildwheel.macos]
+# A single floor for both architectures: `rustc` raises it to 11.0 for `aarch64-apple-darwin` on its
+# own, and 10.12 is `rustc`'s own default for `x86_64-apple-darwin`.
+environment = "MACOSX_DEPLOYMENT_TARGET='10.12' RUSTUP_TOOLCHAIN=stable"
+repair-wheel-command = "delocate-wheel --require-archs {delocate_archs} -w {dest_dir} -v {wheel} && pipx run abi3audit --strict --report {wheel}"
+
+[tool.cibuildwheel.windows]
+repair-wheel-command = "python -c \"import shutil, sys; shutil.copy(sys.argv[1], sys.argv[2])\" {wheel} {dest_dir} && pipx run abi3audit --strict --report {wheel}"
+
 [tool.mypy]
 python_version = "3.11"
 show_error_codes = true
