@@ -18,6 +18,9 @@ jobs:
     name: qiskit-ibm-runtime ${{ matrix.qiskit-ibm-runtime-ref }} tests (${{ matrix.os }}, ${{ matrix.python-version }})
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
+    permissions:
+      contents: read
+      pull-requests: write
     strategy:
       fail-fast: false
       max-parallel: 4
@@ -56,5 +59,63 @@ jobs:
           python -m pip install --upgrade pip
           pip install tox
       - name: Test using tox environment
+        id: tox
+        # Failures against qiskit-ibm-runtime `main` must not turn the check red;
+        # they are reported as a warning in the next step instead.
+        continue-on-error: ${{ matrix.qiskit-ibm-runtime-ref == 'main' }}
         run: |
           tox -e qiskit-ibm-runtime
+      - name: Warn about failures against qiskit-ibm-runtime main
+        if: ${{ steps.tox.outcome == 'failure' && matrix.qiskit-ibm-runtime-ref == 'main' }}
+        run: |
+          MESSAGE="Tests against qiskit-ibm-runtime main failed. This check is not required for merging, but may indicate an upcoming incompatibility."
+          echo "::warning title=qiskit-ibm-runtime main tests failed::${MESSAGE}"
+          echo "### :warning: ${MESSAGE}" >> "$GITHUB_STEP_SUMMARY"
+      - name: Comment on the pull request
+        # Fork PRs get a read-only token, so only comment on PRs from this repository.
+        if: >-
+          ${{ steps.tox.outcome == 'failure'
+          && matrix.qiskit-ibm-runtime-ref == 'main'
+          && github.event_name == 'pull_request'
+          && github.event.pull_request.head.repo.full_name == github.repository }}
+        # Failing to comment must never turn the check red.
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          MARKER="<!-- qiskit-ibm-runtime-main-failure -->"
+          BODY="${MARKER}
+          :warning: Tests against qiskit-ibm-runtime \`main\` failed ([run details](${RUN_URL})).
+          This check is not required for merging, but may indicate an upcoming incompatibility."
+          COMMENT_ID=$(gh api "repos/${REPO}/issues/${PR_NUMBER}/comments" --paginate \
+            --jq ".[] | select(.body | contains(\"${MARKER}\")) | .id" | sed -n 1p)
+          if [ -n "${COMMENT_ID}" ]; then
+            gh api --method PATCH "repos/${REPO}/issues/comments/${COMMENT_ID}" -f body="${BODY}"
+          else
+            gh api --method POST "repos/${REPO}/issues/${PR_NUMBER}/comments" -f body="${BODY}"
+          fi
+      - name: Update the pull request comment after tests pass
+        # Only edits a comment left by an earlier failing run; never creates a new one.
+        if: >-
+          ${{ steps.tox.outcome == 'success'
+          && matrix.qiskit-ibm-runtime-ref == 'main'
+          && github.event_name == 'pull_request'
+          && github.event.pull_request.head.repo.full_name == github.repository }}
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          MARKER="<!-- qiskit-ibm-runtime-main-failure -->"
+          BODY="${MARKER}
+          :white_check_mark: Tests against qiskit-ibm-runtime \`main\` now pass ([run details](${RUN_URL}))."
+          COMMENT_ID=$(gh api "repos/${REPO}/issues/${PR_NUMBER}/comments" --paginate \
+            --jq ".[] | select(.body | contains(\"${MARKER}\")) | .id" | sed -n 1p)
+          if [ -n "${COMMENT_ID}" ]; then
+            gh api --method PATCH "repos/${REPO}/issues/comments/${COMMENT_ID}" -f body="${BODY}"
+          fi
