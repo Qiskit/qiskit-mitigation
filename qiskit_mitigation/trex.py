@@ -91,7 +91,7 @@ class TREX:
             passthrough: Passthrough_data dictionary loaded from a quantum program.
             trex: A TREX instance containing a calibration circuit results executed in the same quantum program.
                 Should remain ``None`` in case TREX mitigation was not used or a TREX calibration was not executed as
-                part of thq same quantum program.
+                part of the same quantum program.
 
         Returns:
             A MitigationTask instance.

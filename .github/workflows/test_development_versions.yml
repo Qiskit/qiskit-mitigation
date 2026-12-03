@@ -21,13 +21,28 @@ jobs:
       max-parallel: 4
       matrix:
         os: [ubuntu-latest]
-        python-version: ["3.11", "3.13"]
+        python-version: ["3.11", "3.14"]
     steps:
       - uses: actions/checkout@v7
       - name: Set up Python ${{ matrix.python-version }}
         uses: actions/setup-python@v7
         with:
           python-version: ${{ matrix.python-version }}
+      # See `lint.yml` for why only the cargo registry is cached.
+      - name: Cache cargo registry
+        uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+          key: cargo-registry-v1 | ${{ runner.os }} | ${{ runner.arch }} | ${{ hashFiles('Cargo.lock') }}
+          restore-keys: |
+            cargo-registry-v1 | ${{ runner.os }} | ${{ runner.arch }}
+      # The package contains a maturin-built PyO3 extension, so every tox environment compiles it
+      # (and so does the Qiskit development wheel).
+      - name: Install Rust
+        run: rustup toolchain install stable --profile minimal --no-self-update
       - name: Upgrade pip
         run: |
           python -m pip install --upgrade pip
@@ -46,11 +61,13 @@ jobs:
           cd samplomatic
           git rev-parse HEAD
           python -m build --wheel
+      # The pin replaces the whole requirement, so it must repeat the `visualization` extra of the
+      # `qiskit` dependency in `pyproject.toml`.
       - name: Pin development versions
         shell: bash
         run: >-
           extremal-python-dependencies pin-dependencies --inplace
-          "qiskit @ file:$(realpath qiskit/dist/*.whl)"
+          "qiskit[visualization] @ file:$(realpath qiskit/dist/*.whl)"
           "samplomatic @ file:$(realpath samplomatic/dist/*.whl)"
       - name: Test using tox environment
         run: |

@@ -1,0 +1,20 @@
+---
+upgrade:
+  - |
+    Users of the ``qiskit-addon-slc`` package should switch to the :mod:`qiskit_mitigation.slc`
+    sub-package, which provides the same functionality. Replace imports of ``qiskit_addon_slc``
+    with ``qiskit_mitigation.slc``, for example::
+
+        # before
+        from qiskit_addon_slc.bounds import compute_forward_bounds
+
+        # after
+        from qiskit_mitigation.slc.bounds import compute_forward_bounds
+  - |
+    The ``slc`` and ``all`` optional-dependency extras have been removed, because the shaded
+    lightcones functionality is now always installed. Install ``qiskit-mitigation`` instead of
+    ``qiskit-mitigation[slc]``.
+  - |
+    ``qiskit-mitigation`` now contains a compiled Rust extension and ships platform-specific
+    wheels for Linux (x86_64, aarch64), macOS (arm64, x86_64) and Windows (x86_64). Installing
+    from source, or on a platform without a pre-built wheel, requires a Rust toolchain.
