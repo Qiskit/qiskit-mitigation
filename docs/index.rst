@@ -39,8 +39,20 @@ documented in the `release notes <https://quantum.cloud.ibm.com/docs/api/qiskit-
 
    Documentation home <self>
    Installation instructions <install>
-   Guides <guides/index>
-   GitHub <https://github.com/Qiskit/qiskit-mitigation>
+
+.. toctree::
+   :hidden:
+   :caption: Guides
+
+   Overview <guides/overview>
+   PEC with TREX <guides/PEC_with_TREX.ipynb>
+   PEC with Shaded-Lightcones <guides/PEC_with_SLC.ipynb>
+
+   ZNE with PEA <guides/pea_with_noise_learning.ipynb>
+   ZNE with gate folding and custom extrapolation <guides/gate_folding_with_custom_extrapolation.ipynb>
+
+   Postselection with non-Markovian error checks <guides/postselection_with_non_markovian_error_checks.ipynb>
+   Advanced shaded lightcone guides <guides/index>
 
 .. toctree::
    :hidden:
@@ -53,6 +65,7 @@ documented in the `release notes <https://quantum.cloud.ibm.com/docs/api/qiskit-
    :caption: API reference
 
    Python API reference <apidocs/index>
+   GitHub <https://github.com/Qiskit/qiskit-mitigation>
    Release notes <release-notes>
 
 References
