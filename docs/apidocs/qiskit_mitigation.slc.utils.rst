@@ -1,5 +1,5 @@
 =================================================================
-Shaded-Lightcones Utilities (:mod:`qiskit_mitigation.slc.utils`)
+Shaded lightcones utilities (:mod:`qiskit_mitigation.slc.utils`)
 =================================================================
 
 .. automodule:: qiskit_mitigation.slc.utils

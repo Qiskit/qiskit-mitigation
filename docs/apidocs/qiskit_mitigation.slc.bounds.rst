@@ -1,5 +1,5 @@
 ==============================================================
-Shaded-Lightcones Bounds (:mod:`qiskit_mitigation.slc.bounds`)
+Shaded lightcones bounds (:mod:`qiskit_mitigation.slc.bounds`)
 ==============================================================
 
 .. automodule:: qiskit_mitigation.slc.bounds

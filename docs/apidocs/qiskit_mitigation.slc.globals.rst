@@ -1,5 +1,5 @@
 ================================================================
-Shaded-Lightcones Globals (:mod:`qiskit_mitigation.slc.globals`)
+Shaded lightcones globals (:mod:`qiskit_mitigation.slc.globals`)
 ================================================================
 
 .. automodule:: qiskit_mitigation.slc.globals

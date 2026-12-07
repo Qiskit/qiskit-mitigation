@@ -1,5 +1,5 @@
 ==================================================================================
-Shaded-Lightcones Visualization Tools (:mod:`qiskit_mitigation.slc.visualization`)
+Shaded lightcones visualization tools (:mod:`qiskit_mitigation.slc.visualization`)
 ==================================================================================
 
 .. automodule:: qiskit_mitigation.slc.visualization
