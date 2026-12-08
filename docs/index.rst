@@ -46,6 +46,7 @@ documented in the `release notes <https://quantum.cloud.ibm.com/docs/api/qiskit-
 
    Overview <guides/overview>
    PEC with TREX readout mitigation <guides/PEC_with_TREX.ipynb>
+   PEC with non-Markovian error checks <guides/PEC_with_non_markovian_error_checks.ipynb>
    PEC with shaded lightcones <guides/PEC_with_SLC.ipynb>
 
    ZNE with PEA <guides/pea_with_noise_learning.ipynb>
