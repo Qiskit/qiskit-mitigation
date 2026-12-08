@@ -4,7 +4,9 @@ Development of the `qiskit-mitigation` package takes place [on GitHub](https://g
 The [Contributing to Qiskit](https://github.com/Qiskit/qiskit/blob/main/CONTRIBUTING.md) guide may serve as a
 useful starting point, as this package builds on [Qiskit].
 
-This package is written in [Python] and uses [tox] as a testing framework.  A description of the available
+This package is written in [Python], with a [Rust] extension (in [`src/`](src/), built by [maturin]), and uses
+[tox] as a testing framework.  Building the package, including every `tox` environment, therefore requires a
+recent stable Rust toolchain.  A description of the available
 `tox` test environments is located at [`test/README.md`](test/README.md).  These environments are used in the
 CI workflows, which are described at [`.github/workflows/README.md`](.github/workflows/README.md).
 
@@ -21,6 +23,8 @@ the ``coverage`` tests will pass.
 
 [Qiskit]: https://www.ibm.com/quantum/qiskit
 [Python]: https://www.python.org/
+[Rust]: https://www.rust-lang.org/
+[maturin]: https://www.maturin.rs/
 [tox]: https://github.com/tox-dev/tox
 [Sphinx]: https://www.sphinx-doc.org/
 [reno]: https://docs.openstack.org/reno/

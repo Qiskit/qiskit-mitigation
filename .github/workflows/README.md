@@ -2,9 +2,11 @@
 
 This directory contains a number of workflows for use with [GitHub Actions](https://docs.github.com/actions).  They specify what standards should be expected for development of this software, including pull requests.  These workflows are designed to work out of the box for any research software prototype, especially those based on [Qiskit](https://qiskit.org/).
 
+The package contains a Rust extension (`qiskit_mitigation.slc._accelerate`, built by [maturin](https://www.maturin.rs/)), so every workflow that installs it first installs a stable Rust toolchain and restores the cargo registry cache, keyed on `Cargo.lock`.
+
 ## Lint check (`lint.yml`)
 
-This workflow checks that the code is formatted properly and follows the style guide by installing tox and running the lint environment (`tox -e lint`).
+This workflow checks that the code is formatted properly and follows the style guide by installing tox and running the lint environment (`tox -e lint`).  The Rust code is checked with `cargo fmt --check` and `cargo clippy -D warnings`.
 
 ## Latest version tests (`test_latest_versions.yml`)
 
@@ -38,6 +40,12 @@ This workflow ensures that the [Sphinx](https://www.sphinx-doc.org/) documentati
 
 This workflow is only triggered when the `CITATION.bib` file is changed.  It ensures that the file contains only ASCII characters ([escaped codes](https://en.wikibooks.org/wiki/LaTeX/Special_Characters#Escaped_codes) are preferred, as then the `bib` file will work even when `inputenc` is not used).  It also compiles a sample LaTeX document which includes the citation in its bibliography and uploads the resulting PDF as an artifact so it can be previewed (e.g., before merging a pull request).
 
+## Wheel builds (`wheels-build.yml`, `wheels-pr.yml`)
+
+`wheels-build.yml` is a reusable workflow that builds the sdist and, with [cibuildwheel](https://cibuildwheel.pypa.io/), the binary wheels for Linux (x86_64, aarch64), macOS (arm64, x86_64) and Windows (x86_64).  The extension targets the stable ABI (`abi3-py311`), so each platform yields a single `cp311-abi3` wheel, which cibuildwheel tests under every supported Python.  Its configuration lives in `[tool.cibuildwheel]` in `pyproject.toml`.
+
+`wheels-pr.yml` runs it on a pull request labeled `ci: test wheels`, to check the wheel builds before a release.
+
 ## Release (`release.yml`)
 
-This workflow is triggered by a maintainer pushing a tag that represents a release.  It publishes the release to github.com and to [PyPI](https://pypi.org/).
+This workflow builds the sdist and wheels once via `wheels-build.yml` on every push to `main` and `stable/**`.  When it is triggered by a maintainer pushing a tag that represents a release, it also attaches those distributions to a new release on github.com and publishes them to [PyPI](https://pypi.org/).

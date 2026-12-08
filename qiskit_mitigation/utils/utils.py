@@ -38,7 +38,7 @@ def load_tasks_from_result(
     """Load ``MitigationTask`` objects from an execution result using the passthrough_data saved in the result.
 
     Args:
-        result: The resul object to load the tasks from.
+        result: The result object to load the tasks from.
         return_trex: If True, include TREX calibration element in the returned list of MitigationTask objects.
 
     Returns:
