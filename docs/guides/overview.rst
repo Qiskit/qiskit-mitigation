@@ -8,6 +8,7 @@ Manage noise for expectation value estimation
 ---------------------------------------------
 
 - :doc:`PEC with TREX readout mitigation <PEC_with_TREX>`
+- :doc:`PEC with non-Markovian error checks <PEC_with_non_markovian_error_checks>`
 - :doc:`PEC with shaded lightcones <PEC_with_SLC>`
 - :doc:`ZNE with PEA <pea_with_noise_learning>`
 - :doc:`ZNE with gate folding and custom extrapolation <gate_folding_with_custom_extrapolation>`
