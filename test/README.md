@@ -21,6 +21,7 @@ The `lint` environment ensures that the code meets basic coding standards, inclu
 - [mypy] type annotation checker
 - [pylint] checks for a small set of additional rules
 - Alt-text validation of images in docstrings via `sphinx-alt-text-validator`
+- Spell checking with [typos], as configured in [`pyproject.toml`]
 
 The ruff and pylint passes are applied also to [Jupyter] notebooks under [`docs/`](../docs/) (via [nbqa]).  Notebooks are linted and format-checked but are not executed.
 
@@ -28,6 +29,13 @@ To run:
 
 ```sh
 $ tox -e lint
+```
+
+The Rust extension in [`src/`](../src/) is not covered by `tox -e lint`.  The [lint workflow](../.github/workflows/lint.yml) checks it separately, and the same checks can be run locally:
+
+```sh
+$ cargo fmt --all -- --check
+$ cargo clippy --all-targets --locked -- -D warnings
 ```
 
 ## Style environment
@@ -54,30 +62,6 @@ The `qiskit-ibm-runtime` environment runs the unit tests of [qiskit-ibm-runtime]
 ```sh
 $ QISKIT_IBM_RUNTIME_REF=0.50.0 tox -e qiskit-ibm-runtime
 ```
-
-## Optional dependencies
-
-Some features need an optional dependency, which is installed through an extra (`pip install qiskit-mitigation[slc]`; the `all` extra pulls in every one of them).  Each optional dependency has a lazy import tester and every test that needs one is guarded with it:
-
-```python
-from qiskit_mitigation.pec import HAS_SLC
-
-
-@pytest.mark.skipif(not HAS_SLC, reason="qiskit_addon_slc not installed")
-def test_something_traced(): ...
-```
-
-The `py##` environments deliberately install none of the optional dependencies.  Running them therefore exercises everything with the optional dependencies absent, so a test that forgot its guard fails rather than passing unnoticed.  Expect the guarded tests to skip there; a _failure_ means a missing guard.
-
-The `optional` and `py##-optional` environments are the exact complement: they install the `all` extra and select every test that those guards skip (`pytest -m skipif`), so they get exercised with the dependencies present.
-
-```sh
-$ tox -e py311-optional
-```
-
-Since the selection is by the `skipif` marker, guarding a new test is all it takes to have it selected; there is no list of tests or files to maintain.  For the same reason, a `skipif` that is unrelated to an optional dependency gets selected too, which is harmless: such a test merely runs a second time.
-
-The [coverage environment](#coverage-environment) also installs the `all` extra, so that the code paths behind the optional dependencies count towards the coverage.
 
 ## Coverage environment
 
@@ -115,6 +99,7 @@ $ tox -e docs-clean
 [`pyproject.toml`]: ../pyproject.toml
 [mypy]: https://mypy.readthedocs.io/en/stable/
 [ruff]: https://github.com/astral-sh/ruff
+[typos]: https://github.com/crate-ci/typos
 [pylint]: https://github.com/PyCQA/pylint
 [nbqa]: https://github.com/nbQA-dev/nbQA
 [Jupyter]: https://jupyter.org/
