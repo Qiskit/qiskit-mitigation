@@ -1062,7 +1062,8 @@ class PEC(MitigationTask):
             postselect_mask=postselect_mask,
         )
 
-        exp_vals, ensemble_stds = (np.array(x) for x in zip(*exp_val_and_std, strict=True))
+        exp_vals, ensemble_variances = (np.array(x) for x in zip(*exp_val_and_std, strict=True))
+        ensemble_stds = np.sqrt(ensemble_variances)
         data_bin = DataBin(evs=exp_vals, stds=ensemble_stds, shape=exp_vals.shape)
         return PubResult(data=data_bin)
 
