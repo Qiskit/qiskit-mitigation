@@ -15,13 +15,16 @@
 from __future__ import annotations
 
 import unittest
+import warnings
 from unittest.mock import MagicMock, patch
 
 import numpy as np
 from qiskit.circuit import QuantumCircuit
 from qiskit.primitives.containers.observables_array import ObservablesArray
 from qiskit.quantum_info import Pauli, PauliLindbladMap, QubitSparsePauli, SparsePauliOp
-from qiskit_mitigation import MitigationTask
+from qiskit_aer import AerSimulator
+from qiskit_ibm_runtime import Executor
+from qiskit_mitigation import MitigationTask, find_combined_unique_layers
 from qiskit_mitigation.trex import TREX
 from samplomatic import build
 from samplomatic.quantum_program import QuantumProgram, QuantumProgramResult, SamplexItem
@@ -383,6 +386,71 @@ class TestComputeNoiseModel(unittest.TestCase):
         self.assertIsInstance(noise_model, PauliLindbladMap)
         self.assertEqual(noise_model.num_qubits, num_qubits)
 
+    def test_rate_is_the_lindblad_rate_of_the_flip_probability(self):
+        """A flip probability ``p`` must be stored as the rate ``-ln(1 - 2p) / 2``."""
+        meas = np.zeros((4, 8, 2), dtype=bool)
+        meas[:, :2, 0] = True  # p = 0.25
+        meas[:, :1, 1] = True  # p = 0.125
+        results = QuantumProgramResult(
+            [{"_meas": meas, "measurement_flips._meas": np.zeros_like(meas)}]
+        )
+        noise_model = self.trex.compute_noise_model(results)
+        rates = {tuple(indices): rate for _, indices, rate in noise_model.to_sparse_list()}
+        self.assertAlmostEqual(rates[(0,)], -0.5 * np.log(1 - 2 * 0.25))
+        self.assertAlmostEqual(rates[(1,)], -0.5 * np.log(1 - 2 * 0.125))
+
+    def test_measurement_flips_are_applied_to_the_flip_probability(self):
+        """The flip probability is computed after XOR-ing the measurement flips."""
+        meas = np.zeros((1, 8, 1), dtype=bool)
+        meas[:, :2, 0] = True
+        flips = np.zeros_like(meas)
+        flips[:, :4, 0] = True  # after XOR, shots 2 and 3 are flipped: p = 0.25
+        results = QuantumProgramResult([{"_meas": meas, "measurement_flips._meas": flips}])
+        noise_model = self.trex.compute_noise_model(results)
+        ((_, _, rate),) = noise_model.to_sparse_list()
+        self.assertAlmostEqual(rate, -0.5 * np.log(1 - 2 * 0.25))
+
+    def test_flip_probability_of_one_half_or_more_raises(self):
+        """A qubit that is flipped in half of the shots or more cannot be mitigated."""
+        for ones in (4, 6):
+            with self.subTest(ones=ones):
+                meas = np.zeros((1, 8, 1), dtype=bool)
+                meas[:, :ones, 0] = True
+                results = QuantumProgramResult(
+                    [{"_meas": meas, "measurement_flips._meas": np.zeros_like(meas)}]
+                )
+                with self.assertRaisesRegex(ValueError, "qubit 0.*cannot be mitigated"):
+                    self.trex.compute_noise_model(results)
+
+    def test_version_0_1_does_not_validate_the_flip_probability(self):
+        """Results of version 0.1 with a flip probability of 0.5 or more must still be loaded."""
+        meas = np.zeros((1, 8, 2), dtype=bool)
+        meas[:, :4, 0] = True  # p = 0.5: infinite rate
+        meas[:, :6, 1] = True  # p = 0.75: NaN rate
+        results = QuantumProgramResult(
+            [{"_meas": meas, "measurement_flips._meas": np.zeros_like(meas)}]
+        )
+        self.trex.VERSION = "0.1"
+        with np.errstate(all="ignore"):
+            noise_model = self.trex.compute_noise_model(results)
+        rates = noise_model.rates
+        self.assertTrue(np.isposinf(rates[0]))
+        self.assertTrue(np.isnan(rates[1]))
+
+    def test_version_0_1_matches_version_0_2_below_one_half(self):
+        """Both versions learn the same noise model when every flip probability is below 0.5."""
+        meas = np.zeros((2, 8, 2), dtype=bool)
+        meas[:, :2, 0] = True
+        meas[:, :3, 1] = True
+        results = QuantumProgramResult(
+            [{"_meas": meas, "measurement_flips._meas": np.zeros_like(meas)}]
+        )
+        self.trex.VERSION = "0.1"
+        old = self.trex.compute_noise_model(results)
+        self.trex.VERSION = "0.2"
+        new = self.trex.compute_noise_model(results)
+        self.assertEqual(old, new)
+
     def test_deprecated_trex_cal_register_emits_warning_and_returns_noise_model(self):
         """When ``'_trex_cal'`` is present, a ``DeprecationWarning`` must be emitted and
         the noise model must still be computed correctly from ``'_trex_cal'`` data."""
@@ -539,6 +607,47 @@ class TestCalculateTrexFactor(unittest.TestCase):
         # qubit, plus the errors caused by randomization with even number of qubit flips
         # the flips have no overlap so the result should be 1 / (1 - (2*error_prop1 + 2*error_prop2)
         self.assertAlmostEqual(result, 1 / (1 - (2 * 0.1 + 2 * 0.2)))
+
+    def test_noise_model_and_calibration_array_paths_agree(self):
+        """The factor from the learned noise model equals the factor from the calibration array."""
+        flip_probs = (1 / 8, 1 / 4)
+        # Shots are the outer product of the two qubits' patterns, so the qubits flip independently.
+        shots_0, shots_1 = 4, 8
+        meas = np.zeros((2, shots_0 * shots_1, 2), dtype=bool)
+        first, second = np.indices((shots_0, shots_1))
+        meas[:, :, 0] = (second < shots_1 * flip_probs[0]).ravel()
+        meas[:, :, 1] = (first < shots_0 * flip_probs[1]).ravel()
+        results = QuantumProgramResult(
+            [{"_meas": meas, "measurement_flips._meas": np.zeros_like(meas)}]
+        )
+        trex = TREX()
+        trex._program_item_index = 0
+        noise_model = trex.compute_noise_model(results)
+
+        for observable in ("IZ", "ZI", "ZZ", "XY"):
+            with self.subTest(observable=observable):
+                self.assertAlmostEqual(
+                    TREX.calculate_trex_factor(noise_model, observable),
+                    TREX.calculate_trex_factor(meas, observable),
+                )
+        self.assertAlmostEqual(
+            TREX.calculate_trex_factor(noise_model, "IZ"), 1 / (1 - 2 * flip_probs[0])
+        )
+
+    def test_noise_model_and_calibration_array_paths_agree_with_measurement_flips(self):
+        """The two paths also agree when the measurement flips are non-trivial."""
+        meas = np.zeros((1, 32, 1), dtype=bool)
+        meas[0, :4, 0] = True
+        flips = np.zeros_like(meas)
+        flips[0, 4:8, 0] = True  # after the XOR, 8 of 32 shots are 1: flip probability 1/4
+        results = QuantumProgramResult([{"_meas": meas, "measurement_flips._meas": flips}])
+        trex = TREX()
+        trex._program_item_index = 0
+        noise_model = trex.compute_noise_model(results)
+        flipped = np.logical_xor(meas, flips)
+        factor = TREX.calculate_trex_factor(noise_model, "Z")
+        self.assertAlmostEqual(factor, TREX.calculate_trex_factor(flipped, "Z"))
+        self.assertAlmostEqual(factor, 1 / (1 - 2 * 0.25))
 
 
 # ---------------------------------------------------------------------------
@@ -1053,10 +1162,10 @@ class TestTrexSharedByTrimmedTasks(unittest.TestCase):
                 _calibration(5, {1: 0.2, 4: 0.1}),
             ]
         )
-        # The learned flip rate p damps a Z term by exp(-2p). ZZ on qubits 0 and 1 is damped by the
-        # rate of qubit 1 only, Z on qubit 4 by its own rate.
-        np.testing.assert_allclose(low.postprocess(results).data.evs, [np.exp(0.4)], atol=1e-9)
-        np.testing.assert_allclose(high.postprocess(results).data.evs, [-np.exp(0.2)], atol=1e-9)
+        # A flip probability p damps a Z term by 1 - 2p. ZZ on qubits 0 and 1 is damped by the
+        # flip probability of qubit 1 only, Z on qubit 4 by its own.
+        np.testing.assert_allclose(low.postprocess(results).data.evs, [1 / 0.6], atol=1e-9)
+        np.testing.assert_allclose(high.postprocess(results).data.evs, [-1 / 0.8], atol=1e-9)
 
     def test_noise_model_narrower_than_the_circuit_is_widened(self):
         """The calibration register ends at the highest qubit measured by the single task."""
@@ -1115,8 +1224,98 @@ class TestTrexSharedByTrimmedTasks(unittest.TestCase):
         evs = task.postprocess(data, measure_noise_data=cal).data.evs
         np.testing.assert_allclose(evs, [-1 / 0.5], atol=1e-9)
 
-    def test_trex_version_is_unchanged(self):
-        self.assertEqual(TREX().VERSION, "0.1")
+    def test_trex_version(self):
+        self.assertEqual(TREX().VERSION, "0.2")
+
+
+class TestTrexEndToEnd(unittest.TestCase):
+    """Mitigate generated readout noise on a local simulator and compare with the ideal values."""
+
+    NUM_QUBITS = 3
+    # the Pauli-Lindblad rate of the bit flips of each qubit; the flip probability of a qubit is
+    # (1 - exp(-2 * rate)) / 2, i.e. ~4.8%, ~13% and ~20%
+    READOUT_RATES = (0.05, 0.15, 0.25)
+    # little-endian labels, so the last character acts on qubit 0
+    OBSERVABLES = ("IIZ", "IZI", "ZII", "IZZ", "ZIZ", "ZZI")
+    # the circuit prepares (|00> + |11>) / sqrt(2) on qubits 0 and 1, and |1> on qubit 2
+    IDEAL = (0.0, 0.0, -1.0, 1.0, 0.0, 0.0)
+
+    @classmethod
+    def setUpClass(cls):
+        circuit = QuantumCircuit(cls.NUM_QUBITS)
+        circuit.h(0)
+        circuit.cx(0, 1)
+        circuit.x(2)
+        boxing_options = {"add_tags": "unique_box"}
+        # ``trex=True`` also finds the measurement layer of the TREX boxing, to inject the noise to
+        layers = find_combined_unique_layers(
+            [circuit],
+            custom_boxing_options=boxing_options,
+            trex=True,
+            trex_custom_boxing_options=boxing_options,
+        )
+        readout_noise = PauliLindbladMap.from_sparse_list(
+            [("X", [qubit], rate) for qubit, rate in enumerate(cls.READOUT_RATES)],
+            num_qubits=cls.NUM_QUBITS,
+        )
+        # only the readout noise is generated, the layers of gates are noiseless
+        layer_noise_model = [
+            (layer, readout_noise)
+            for layer in layers
+            if any(inst.name.startswith("measure") for inst in layer.operation.params[0])
+        ]
+        executor = Executor(
+            AerSimulator(method="stabilizer"),
+            options={
+                "simulator": {
+                    "layer_noise_model": layer_noise_model,
+                    "seed_simulator": 1234,
+                    "warn_absent": False,
+                }
+            },
+        )
+
+        cls.trex = TREX()
+        cls.task = MitigationTask()
+        program = cls.task.prepare(
+            circuit,
+            [SparsePauliOp(label) for label in cls.OBSERVABLES],
+            None,
+            num_randomizations=100,
+            shots_per_randomization=100,
+            custom_boxing_options=boxing_options,
+            trex=cls.trex,
+        )
+        program = cls.trex.prepare(100, program, custom_boxing_options=boxing_options)
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", UserWarning)
+            cls.results = executor.run(program).result()
+
+    def test_trex_mitigated_values_are_close_to_the_ideal_ones(self):
+        result = self.task.postprocess(self.results)
+        np.testing.assert_allclose(result.data.evs, self.IDEAL, atol=0.05)
+
+    def test_mitigation_improves_on_the_unmitigated_values(self):
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", UserWarning)
+            unmitigated = self.task.postprocess(
+                self.results[self.task._program_item_index], measure_noise_data=None
+            )
+        mitigated = self.task.postprocess(self.results)
+        unmitigated_error = np.abs(unmitigated.data.evs - self.IDEAL)
+        mitigated_error = np.abs(mitigated.data.evs - self.IDEAL)
+        # the readout noise visibly damps the observables that have a non zero ideal value ...
+        self.assertGreater(unmitigated_error[2], 0.1)
+        self.assertGreater(unmitigated_error[3], 0.1)
+        # ... and TREX removes the damping
+        self.assertLess(mitigated_error[2], 0.05)
+        self.assertLess(mitigated_error[3], 0.05)
+
+    def test_noise_model_learned_from_the_calibration_matches_the_injected_noise(self):
+        noise_model = self.trex.compute_noise_model(self.results)
+        rates = {indices[0]: rate for _, indices, rate in noise_model.to_sparse_list()}
+        for qubit, rate in enumerate(self.READOUT_RATES):
+            self.assertAlmostEqual(rates[qubit], rate, delta=0.01)
 
 
 if __name__ == "__main__":

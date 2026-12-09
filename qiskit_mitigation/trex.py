@@ -42,7 +42,7 @@ class TREX:
     mitigation tasks.
     """
 
-    VERSION = "0.1"
+    VERSION = "0.2"
 
     def __init__(self):
         """Instantiate a TREX task."""
@@ -319,8 +319,41 @@ class TREX:
     def _compute_noise_model_0_1(self, results: QuantumProgramResult) -> PauliLindbladMap:
         """Compute noise model from program results for TREX version 0.1.
 
+        A qubit with a measured flip probability of ``0.5`` or higher is not rejected, so its rate
+        is infinite or NaN. This allows loading results that were produced before the validation
+        of version 0.2 was added.
+
         Args:
             results: QuantumProgramResult which contains the TREX calibration circuit results.
+
+        Returns:
+            The learned readout noise model as a ``PauliLindbladMap``.
+        """
+        return self._learn_noise_model(results, validate_flip_probability=False)
+
+    def _compute_noise_model_0_2(self, results: QuantumProgramResult) -> PauliLindbladMap:
+        """Compute noise model from program results for TREX version 0.2.
+
+        Args:
+            results: QuantumProgramResult which contains the TREX calibration circuit results.
+
+        Returns:
+            The learned readout noise model as a ``PauliLindbladMap``.
+
+        Raises:
+            ValueError: If the measured flip probability of a qubit is ``0.5`` or higher.
+        """
+        return self._learn_noise_model(results, validate_flip_probability=True)
+
+    def _learn_noise_model(
+        self, results: QuantumProgramResult, validate_flip_probability: bool
+    ) -> PauliLindbladMap:
+        """Learn the readout noise model from the TREX calibration results.
+
+        Args:
+            results: QuantumProgramResult which contains the TREX calibration circuit results.
+            validate_flip_probability: Whether to raise if the measured flip probability of a qubit
+                is ``0.5`` or higher.
 
         Returns:
             The learned readout noise model as a ``PauliLindbladMap``.
@@ -351,7 +384,16 @@ class TREX:
             excited_state_count = np.sum(noise_calibration_data_flipped[:, :, qubit_index])
             total_shots = len(noise_calibration_data_flipped[:, :, qubit_index].flatten())
             flip_rate = excited_state_count / total_shots
-            noise_list.append(("X", [qubit_index], flip_rate))
+            if validate_flip_probability and flip_rate >= 0.5:
+                raise ValueError(
+                    f"The measured flip probability of qubit {qubit_index} is {flip_rate}, which "
+                    "is not below 0.5. The readout noise of this qubit cannot be mitigated."
+                )
+            # A ``PauliLindbladMap`` rate ``r`` of an ``X`` term flips the qubit with probability
+            # ``(1 - exp(-2r)) / 2``, so the rate matching the flip probability ``p`` is
+            # ``-ln(1 - 2p) / 2``. Its Pauli fidelity for ``Z`` is then ``1 - 2p``.
+            rate = -np.log(1 - 2 * flip_rate) / 2
+            noise_list.append(("X", [qubit_index], rate))
         readout_noise = PauliLindbladMap.from_sparse_list(noise_list, num_qubits=num_qubits)
         self.noise_model = readout_noise
         return readout_noise
@@ -442,4 +484,7 @@ class TREX:
         return scales_each_observable
 
 
-VERSION_TO_CALC_NOISE_FUNC = {"0.1": TREX._compute_noise_model_0_1}
+VERSION_TO_CALC_NOISE_FUNC = {
+    "0.1": TREX._compute_noise_model_0_1,
+    "0.2": TREX._compute_noise_model_0_2,
+}
