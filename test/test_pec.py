@@ -1281,6 +1281,79 @@ class TestPECSlc(unittest.TestCase):
         self.assertIs(boxed_again, boxed)
         self.assertGreater(len(noise_model_paulis), 0)
 
+    def test_get_bounds_input_reuses_saved_boxed_circuit_with_matching_observables(self):
+        """The saved boxed circuit is reused only if its measured qubits match the observables."""
+        qc = QuantumCircuit(4)
+        qc.h(0)
+        qc.cx(0, 1)
+        trimmed_obs = SparsePauliOp("IIZZ")
+        other_obs = SparsePauliOp("ZIII")
+
+        with self.subTest("same observables"):
+            pec = PEC()
+            boxed, _ = pec.generate_slc_bounds_computation_input(qc, observables=[trimmed_obs])
+            self.assertEqual(pec.meas_qubits, [0, 1])
+            boxed_again, _ = pec.generate_slc_bounds_computation_input(
+                qc, observables=[trimmed_obs]
+            )
+            self.assertIs(boxed_again, boxed)
+
+        with self.subTest("observables with another support"):
+            pec = PEC()
+            boxed, _ = pec.generate_slc_bounds_computation_input(qc, observables=[trimmed_obs])
+            boxed_again, _ = pec.generate_slc_bounds_computation_input(qc, observables=[other_obs])
+            self.assertIsNot(boxed_again, boxed)
+            self.assertEqual(pec.meas_qubits, [0, 1, 3])
+
+        with self.subTest("trimmed saved circuit, no observables"):
+            pec = PEC()
+            boxed, _ = pec.generate_slc_bounds_computation_input(qc, observables=[trimmed_obs])
+            boxed_again, _ = pec.generate_slc_bounds_computation_input(qc)
+            self.assertIsNot(boxed_again, boxed)
+            self.assertIsNone(pec.meas_qubits)
+
+        with self.subTest("full saved circuit, with observables"):
+            pec = PEC()
+            boxed, _ = pec.generate_slc_bounds_computation_input(qc)
+            boxed_again, _ = pec.generate_slc_bounds_computation_input(
+                qc, observables=[trimmed_obs]
+            )
+            self.assertIsNot(boxed_again, boxed)
+            self.assertEqual(pec.meas_qubits, [0, 1])
+
+    def test_get_bounds_input_with_observables_matches_prepare_trim_measurements(self):
+        """With ``observables``, the bounds are keyed by the refs of the layers ``prepare`` finds."""
+        qc = QuantumCircuit(4)
+        qc.h(0)
+        qc.cx(0, 1)
+        obs = SparsePauliOp("IIZZ")
+        options = {"inject_noise_strategy": "individual_modification"}
+
+        _, noise_model_paulis = PEC().generate_slc_bounds_computation_input(
+            qc, custom_boxing_options=options, observables=[obs]
+        )
+        _, untrimmed_noise_model_paulis = PEC().generate_slc_bounds_computation_input(
+            qc, custom_boxing_options=options
+        )
+        pec = PEC()
+        pec.generate_slc_bounds_computation_input(
+            qc, custom_boxing_options=options, observables=[obs]
+        )
+        trimmed_refs = {
+            get_annotation(layer.operation, InjectNoise).ref
+            for layer in pec.find_unique_layers(qc, options, box_types="gates", observables=[obs])
+        }
+
+        self.assertEqual(set(noise_model_paulis), trimmed_refs)
+        self.assertNotEqual(set(noise_model_paulis), set(untrimmed_noise_model_paulis))
+
+    def test_get_bounds_input_empty_measured_set_raises(self):
+        """No active qubit and only identity observables cannot be trimmed."""
+        with self.assertRaisesRegex(ValueError, "no qubit is active or observed"):
+            PEC().generate_slc_bounds_computation_input(
+                QuantumCircuit(2), observables=[SparsePauliOp("II")]
+            )
+
     def test_compute_bounds_raises_on_parametric_circuit(self):
         """A circuit with unbound parameters must raise ``ValueError``."""
         qc = QuantumCircuit(1)

@@ -634,25 +634,43 @@ class MitigationTask:
         return False
 
     def _get_saved_boxed_circuit(
-        self, circuit: QuantumCircuit, custom_boxing_options: dict | None
+        self,
+        circuit: QuantumCircuit,
+        custom_boxing_options: dict | None,
+        observables: ObservablesArray | Sequence[SparsePauliOp] | None = None,
     ) -> QuantumCircuit | None:
         """Return the boxed circuit saved in the instance if it can be used instead of boxing ``circuit`` again.
 
-        The saved boxed circuit can be used if it exists, it was created from the given ``circuit`` object
-        with all the qubits measured (no trimmed measurements), and ``custom_boxing_options`` is either
-        ``None`` or equal to the saved boxing options.
+        The saved boxed circuit can be used if it exists, it was created from the given ``circuit`` object,
+        and ``custom_boxing_options`` is either ``None`` or equal to the saved boxing options.
+        In addition, the qubits that the saved boxed circuit measures must match the requested ones.
+        If ``observables`` is ``None``, all the qubits must be measured (no trimmed measurements).
+        Otherwise, the saved measured qubits must be equal to the qubits that are measured when the
+        measurements of ``circuit`` are trimmed with the given ``observables``
+        (see :func:`~qiskit_mitigation.utils.meas_qubits.derive_meas_qubits`).
         Otherwise, ``None`` is returned.
         """
         if (
-            self.boxed_circuit is not None
-            and self.circuit is circuit
-            and self.meas_qubits is None
-            and (
-                custom_boxing_options is None or custom_boxing_options == self.custom_boxing_options
+            self.boxed_circuit is None
+            or self.circuit is not circuit
+            or (
+                custom_boxing_options is not None
+                and custom_boxing_options != self.custom_boxing_options
             )
         ):
-            return self.boxed_circuit
-        return None
+            return None
+        meas_qubits = (
+            None
+            if observables is None
+            else derive_meas_qubits(
+                circuit.remove_final_measurements(inplace=False),
+                observables,
+                self.custom_boxing_options,
+            )
+        )
+        if self.meas_qubits != meas_qubits:
+            return None
+        return self.boxed_circuit
 
     @staticmethod
     def _find_box_type(instruction: BoxOp) -> str:

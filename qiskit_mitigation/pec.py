@@ -48,7 +48,10 @@ from qiskit_mitigation.utils.expectation_values import (
     _compute_single_term_exp_val_with_twirl_variance,
     executor_expectation_values,
 )
-from qiskit_mitigation.utils.meas_qubits import _expand_meas_data_and_apply_flips
+from qiskit_mitigation.utils.meas_qubits import (
+    _expand_meas_data_and_apply_flips,
+    derive_meas_qubits,
+)
 from qiskit_mitigation.utils.measurement_bases import (
     _convert_pauli_basis,
     _identify_measure_basis,
@@ -545,6 +548,7 @@ class PEC(MitigationTask):
         circuit: QuantumCircuit,
         coupling_map: CouplingMap | None = None,
         custom_boxing_options: dict | None = None,
+        observables: ObservablesArray | Sequence[SparsePauliOp] | None = None,
     ) -> tuple[QuantumCircuit, dict[str, QubitSparsePauliList]]:
         """Prepare the inputs required for computing the shaded light-cone (SLC) bounds of a circuit.
 
@@ -552,7 +556,8 @@ class PEC(MitigationTask):
         :func:`qiskit_mitigation.slc.utils.generate_noise_model_paulis`.
         The circuit, boxed circuit and the boxing options are saved in the class instance.
         If the instance already holds a boxed circuit of the given ``circuit`` (for example, from a previous call to this function or
-        to ``prepare``), and ``custom_boxing_options`` is ``None`` or equal to the saved boxing options, the saved boxed circuit is reused instead of
+        to ``prepare``), ``custom_boxing_options`` is ``None`` or equal to the saved boxing options, and the saved boxed circuit
+        measures the qubits that are requested by ``observables``, the saved boxed circuit is reused instead of
         boxing the circuit again.
 
         .. important::
@@ -569,6 +574,17 @@ class PEC(MitigationTask):
             custom_boxing_options: The custom boxing options that will be used by :meth:`~samplomatic.transpiler.generate_boxing_pass_manager` function.
                 If ``None`` and ``circuit`` is the same object as the circuit saved in the class instance (e.g. from a previous call to ``prepare``),
                 the ``custom_boxing_options`` saved in the instance are used.
+            observables: If given, the measurements of the circuit are trimmed to the qubits that are
+                active in the circuit or in the support of the observables, exactly as when ``prepare`` is called
+                with ``trim_measurements=True`` and the same observables. If ``None`` (default), all the qubits
+                are measured.
+
+                .. warning::
+                    Pass ``observables`` if and only if ``trim_measurements=True`` is passed to
+                    ``prepare``, together with the same observables. The measured qubits change
+                    the boxing, so the refs of the noise models of the returned boxed circuit differ from those of
+                    a circuit boxed with a different choice. The bounds then do not match the learned noise
+                    that ``prepare`` looks for.
 
         Returns:
             * The boxed circuit.
@@ -578,6 +594,7 @@ class PEC(MitigationTask):
         Raises:
             ValueError: If the circuit has unbounded parameters.
             ValueError: If ``custom_boxing_options["inject_noise_strategy"]`` is specified and is not ``"individual_modification"``.
+            ValueError: If ``observables`` is given and no qubit is active or observed.
         """
         if circuit.parameters:
             raise ValueError("Can't compute bounds on a circuit with unbounded parameters.")
@@ -594,18 +611,24 @@ class PEC(MitigationTask):
                 'custom_boxing_options["inject_noise_strategy"] must be ``individual_modification`` in order to compute slc bounds.'
             )
 
-        boxed_circuit = self._get_saved_boxed_circuit(circuit, custom_boxing_options)
+        boxed_circuit = self._get_saved_boxed_circuit(circuit, custom_boxing_options, observables)
         if boxed_circuit is None:
-            self.circuit = circuit
-            self.meas_qubits = None
-            self.custom_boxing_options = custom_boxing_options
-            boxed_circuit = self._box_circuit(
-                circuit.remove_final_measurements(inplace=False), custom_boxing_options
+            prepared_circuit = circuit.remove_final_measurements(inplace=False)
+            meas_qubits = (
+                None
+                if observables is None
+                else derive_meas_qubits(prepared_circuit, observables, custom_boxing_options)
             )
+            boxed_circuit = self._box_circuit(prepared_circuit, custom_boxing_options, meas_qubits)
+            self.circuit = circuit
+            self.meas_qubits = meas_qubits
+            self.custom_boxing_options = custom_boxing_options
             self.boxed_circuit = boxed_circuit
         pec_layers = [
             layer
-            for layer in self.find_unique_layers(circuit, custom_boxing_options)
+            for layer in self.find_unique_layers(
+                circuit, custom_boxing_options, observables=observables
+            )
             if get_annotation(layer.operation, InjectNoise)
         ]
 
