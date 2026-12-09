@@ -1,0 +1,11 @@
+---
+features:
+  - |
+    :meth:`.PEC.generate_slc_bounds_computation_input` now accepts an optional ``observables``
+    argument. When given, the measurements of the circuit are trimmed to the qubits that are active
+    in the circuit or in the support of the observables, exactly as when :meth:`.PEC.prepare` is
+    called with ``trim_measurements=True`` and the same observables. This makes the boxed circuit
+    and the noise model refs it returns match those of a program prepared with trimmed
+    measurements, so the shaded light-cone bounds can be computed directly on a circuit that is laid
+    out on a large backend. A boxed circuit saved on the instance is reused only if the qubits it
+    measures match the requested ones.
