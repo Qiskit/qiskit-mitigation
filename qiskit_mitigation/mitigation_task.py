@@ -25,12 +25,10 @@ import numpy as np
 from qiskit import QuantumCircuit
 from qiskit.circuit import BoxOp, CircuitInstruction, ClassicalRegister
 from qiskit.circuit.exceptions import CircuitError
-from qiskit.passmanager import BasePassManager
 from qiskit.primitives import DataBin, PubResult
 from qiskit.primitives.containers.bindings_array import BindingsArray
 from qiskit.primitives.containers.observables_array import ObservablesArray
 from qiskit.quantum_info import Pauli, PauliLindbladMap, PauliList, SparsePauliOp
-from qiskit.transpiler import PassManager
 from samplomatic import ChangeBasis, build
 from samplomatic.quantum_program import (
     QuantumProgram,
@@ -190,38 +188,45 @@ class MitigationTask:
         return boxed_circuit
 
     @classmethod
-    def _run_pass_manager(
+    def _run_post_boxing_logic(
         cls,
         circuit: QuantumCircuit,
-        pass_manager: PassManager,
+        post_boxing_logic: Callable[[QuantumCircuit], QuantumCircuit],
     ) -> QuantumCircuit:
-        """Validate and run a pass manager on a circuit.
+        """Validate and run a post-boxing function on a circuit.
 
         Args:
-            circuit: The quantum circuit to transpile.
-            pass_manager: The pass manager to run on the circuit.
+            circuit: The quantum circuit to apply the function on.
+            post_boxing_logic: A callable that receives a circuit and returns a circuit.
 
         Returns:
-            The transpiled quantum circuit.
+            The circuit returned by ``post_boxing_logic``.
 
         Raises:
-            TypeError: If ``pass_manager`` is not an instance of :class:`~qiskit.transpiler.PassManager`
-                or ``circuit`` is not an instance of :class:`~qiskit.circuit.QuantumCircuit`.
-            ValueError: If the pass manager fails to run on the circuit.
+            TypeError: If ``post_boxing_logic`` is not callable, ``circuit`` is not an instance of
+                :class:`~qiskit.circuit.QuantumCircuit`, or ``post_boxing_logic`` does not return
+                a :class:`~qiskit.circuit.QuantumCircuit`.
+            ValueError: If ``post_boxing_logic`` fails to run on the circuit.
         """
-        if not isinstance(pass_manager, (PassManager, BasePassManager)):
+        if not callable(post_boxing_logic):
             raise TypeError(
-                f"pass_manager must be an instance of PassManager, got {type(pass_manager).__name__}."
+                f"post_boxing_logic must be a callable, got {type(post_boxing_logic).__name__}."
             )
         if not isinstance(circuit, QuantumCircuit):
             raise TypeError(
                 f"circuit must be an instance of QuantumCircuit, got {type(circuit).__name__}."
             )
         try:
-            transpiled_circuit = pass_manager.run(circuit)
+            new_circuit = post_boxing_logic(circuit)
         except Exception as ex:
-            raise ValueError(f"Failed to run pass manager with the following error, {ex}") from ex
-        return transpiled_circuit
+            raise ValueError(
+                f"Failed to run post_boxing_logic with the following error, {ex}"
+            ) from ex
+        if not isinstance(new_circuit, QuantumCircuit):
+            raise TypeError(
+                f"post_boxing_logic must return a QuantumCircuit, got {type(new_circuit).__name__}."
+            )
+        return new_circuit
 
     @classmethod
     def _make_samplex_arguments(
@@ -782,7 +787,7 @@ class MitigationTask:
         trex: TREX | None = None,
         quantum_program: QuantumProgram | None = None,
         trim_measurements: bool = False,
-        post_boxing_transpilation: PassManager | None = None,
+        post_boxing_logic: Callable[[QuantumCircuit], QuantumCircuit] | None = None,
     ) -> QuantumProgram:
         """Creates a :class:`~.QuantumProgram` for executing via Executor.
 
@@ -797,8 +802,8 @@ class MitigationTask:
         of the observables. Otherwise, every parameter will be executed for each observable (outer
         product of the parameters and observables). Note that the post-processing of an outer
         product is usually faster.
-        If a ``post_boxing_transpilation`` is provided, it is executed on the template circuit after boxing and
-        building the template circuit, and the transpiled circuit is used as the template in the
+        If a ``post_boxing_logic`` is provided, it is called on the template circuit after boxing and
+        building the template circuit, and the circuit it returns is used as the template in the
         created program item.
 
         Args:
@@ -825,10 +830,10 @@ class MitigationTask:
                     :meth:`~qiskit_mitigation.MitigationTask.find_unique_layers`: pass
                     ``observables`` to the layer finder if and only if ``trim_measurements=True``
                     is passed to ``prepare``, and pass the same observables.
-            post_boxing_transpilation: A pass manager to transpile the template circuit created for the
-                quantum program. Note that this pass manager runs on the circuit **after** boxing
-                and building the template circuit. If ``None``, no transpilation is applied to the
-                template circuit.
+            post_boxing_logic: A callable that receives the template circuit created for the
+                quantum program and returns a new circuit, for example ``pass_manager.run``. Note
+                that it is called on the circuit **after** boxing and building the template
+                circuit. If ``None``, the template circuit is not changed.
 
         Returns:
             A :class:`~.QuantumProgram` that can be executed via Executor.
@@ -865,8 +870,8 @@ class MitigationTask:
         self.boxed_circuit = boxed_circuit
         # Build the template and the samplex
         template, samplex = build(boxed_circuit)
-        if post_boxing_transpilation is not None:
-            template = self._run_pass_manager(template, post_boxing_transpilation)
+        if post_boxing_logic is not None:
+            template = self._run_post_boxing_logic(template, post_boxing_logic)
 
         # Prepare samplex_arguments
         samplex_arguments, shape = self._create_samplex_arguments(samplex, boxed_circuit)

@@ -290,15 +290,15 @@ class TestPEAPrepare(unittest.TestCase):
                 noise_maps=None,
             )
 
-    def test_prepare_with_pass_manager(self):
-        """Passing ``post_boxing_transpilation`` to ``prepare`` should run it on the template circuit."""
+    def test_prepare_with_post_boxing_logic(self):
+        """Passing ``post_boxing_logic`` to ``prepare`` should run it on the template circuit."""
         pea = PEA()
         pm = PassManager([AddPostCircuitNonMarkovianErrorChecks(x_pulse_type="rx")])
         program = pea.prepare(
             self.circuit,
             self.observables,
             parameters=None,
-            post_boxing_transpilation=pm,
+            post_boxing_logic=pm.run,
             noise_maps=self.noise_map,
             noise_factors=NOISE_FACTORS,
         )
