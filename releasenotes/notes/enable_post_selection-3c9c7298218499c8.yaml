@@ -1,10 +1,11 @@
 ---
 features:
   - |
-    Added a ``post_boxing_transpilation`` argument to the ``prepare()`` method of :class:`.MitigationTask`,
-    :class:`.PEC`, :class:`.GateFolding` and :class:`.PEA`. If given, the pass manager runs on the
-    template circuit after boxing and building it, and the transpiled circuit is used as the template of
-    the created program item.
+    Added a ``post_boxing_logic`` argument to the ``prepare()`` method of :class:`.MitigationTask`,
+    :class:`.PEC`, :class:`.GateFolding` and :class:`.PEA`. If given, this callable (a function that
+    receives a :class:`~qiskit.circuit.QuantumCircuit` and returns one, for example ``pass_manager.run``)
+    is called on the template circuit after boxing and building it, and the returned circuit is used as
+    the template of the created program item.
   - |
     Added support for post-selection when computing expectation values. The ``postprocess()`` and
     ``compute_expectation_value()`` methods of :class:`.MitigationTask`, :class:`.PEC`,
