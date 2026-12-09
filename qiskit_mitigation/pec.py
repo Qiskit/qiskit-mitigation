@@ -31,7 +31,7 @@ from qiskit.quantum_info import (
     QubitSparsePauliList,
     SparsePauliOp,
 )
-from qiskit.transpiler import CouplingMap, PassManager
+from qiskit.transpiler import CouplingMap
 from samplomatic import InjectNoise, build
 from samplomatic.quantum_program import (
     QuantumProgram,
@@ -174,7 +174,7 @@ class PEC(MitigationTask):
         trex: TREX | None = None,
         quantum_program: QuantumProgram | None = None,
         trim_measurements: bool = False,
-        post_boxing_transpilation: PassManager | None = None,
+        post_boxing_logic: Callable[[QuantumCircuit], QuantumCircuit] | None = None,
         *,
         noise_maps: dict[str, PauliLindbladMap] | None = None,
         scale_randomizations_by_gamma: bool = True,
@@ -194,8 +194,8 @@ class PEC(MitigationTask):
         of the observables. Otherwise, every parameter will be executed for each observable (outer
         product of the parameters and observables). Note that the post-processing of an outer
         product is usually faster.
-        If a ``post_boxing_transpilation`` is provided, it is executed on the template circuit after boxing and
-        building the template circuit, and the transpiled circuit is used as the template in the
+        If a ``post_boxing_logic`` is provided, it is called on the template circuit after boxing and
+        building the template circuit, and the circuit it returns is used as the template in the
         created program item.
 
         Args:
@@ -218,10 +218,10 @@ class PEC(MitigationTask):
                     (:func:`~qiskit_mitigation.find_combined_unique_layers` or
                     :meth:`~qiskit_mitigation.MitigationTask.find_unique_layers`) if and only if
                     ``trim_measurements=True`` is passed to ``prepare``, and pass the same observables.
-            post_boxing_transpilation: A pass manager to transpile the template circuit created for the
-                quantum program. Note that this pass manager runs on the circuit **after** boxing
-                and building the template circuit. If ``None``, no transpilation is applied to the
-                template circuit.
+            post_boxing_logic: A callable that receives the template circuit created for the
+                quantum program and returns a new circuit, for example ``pass_manager.run``. Note
+                that it is called on the circuit **after** boxing and building the template
+                circuit. If ``None``, the template circuit is not changed.
             noise_maps: A mapping between layer ref to a noise model to use for PEC mitigation
                 method. The dict might contain layers not present in the given circuit, but must contain all
                 the mitigated layers. Assumes that the unique layers used for noise learning were extracted
@@ -278,8 +278,8 @@ class PEC(MitigationTask):
         self.boxed_circuit = boxed_circuit
         # Build the template and the samplex
         template, samplex = build(boxed_circuit)
-        if post_boxing_transpilation is not None:
-            template = self._run_pass_manager(template, post_boxing_transpilation)
+        if post_boxing_logic is not None:
+            template = self._run_post_boxing_logic(template, post_boxing_logic)
 
         # Prepare samplex_arguments
         samplex_arguments, shape = self._create_samplex_arguments(samplex, boxed_circuit)

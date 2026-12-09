@@ -203,14 +203,14 @@ class TestGateFoldingPrepare(unittest.TestCase):
         )
         self.assertEqual(len(program.items), 3)
 
-    def test_prepare_with_pass_manager(self):
-        """Passing ``post_boxing_transpilation`` to ``prepare`` should run it on each template circuit."""
+    def test_prepare_with_post_boxing_logic(self):
+        """Passing ``post_boxing_logic`` to ``prepare`` should run it on each template circuit."""
         pm = PassManager([AddPostCircuitNonMarkovianErrorChecks(x_pulse_type="rx")])
         program = self.gf.prepare(
             self.circuit,
             self.observables,
             parameters=None,
-            post_boxing_transpilation=pm,
+            post_boxing_logic=pm.run,
             noise_factors=(1, 3),
         )
         self.assertEqual(len(program.items), 2)

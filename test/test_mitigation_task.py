@@ -304,35 +304,45 @@ class TestBoxCircuit(unittest.TestCase):
 
 
 # ---------------------------------------------------------------------------
-# MitigationTask._run_pass_manager
+# MitigationTask._run_post_boxing_logic
 # ---------------------------------------------------------------------------
 
 
-class TestRunPassManager(unittest.TestCase):
-    def test_run_pass_manager_success(self):
+class TestRunPostBoxingLogic(unittest.TestCase):
+    def test_run_post_boxing_logic_pass_manager_run(self):
         qc = _simple_circuit()
         pm = PassManager()
-        result = MitigationTask._run_pass_manager(qc, pm)
+        result = MitigationTask._run_post_boxing_logic(qc, pm.run)
         self.assertIsInstance(result, QuantumCircuit)
 
-    def test_run_pass_manager_invalid_pm_type(self):
+    def test_run_post_boxing_logic_custom_callable(self):
         qc = _simple_circuit()
-        for invalid_pm in (None, "pm", 123, [], {}):
-            with self.assertRaises(TypeError):
-                MitigationTask._run_pass_manager(qc, invalid_pm)
+        new_qc = QuantumCircuit(2)
+        result = MitigationTask._run_post_boxing_logic(qc, lambda circ: new_qc)
+        self.assertIs(result, new_qc)
 
-    def test_run_pass_manager_invalid_circuit_type(self):
-        pm = PassManager()
+    def test_run_post_boxing_logic_invalid_logic_type(self):
+        qc = _simple_circuit()
+        for invalid_logic in (None, "pm", 123, [], {}, PassManager()):
+            with self.assertRaises(TypeError):
+                MitigationTask._run_post_boxing_logic(qc, invalid_logic)
+
+    def test_run_post_boxing_logic_invalid_circuit_type(self):
         for invalid_qc in (None, "circuit", 123, [], {}):
             with self.assertRaises(TypeError):
-                MitigationTask._run_pass_manager(invalid_qc, pm)
+                MitigationTask._run_post_boxing_logic(invalid_qc, lambda circ: circ)
 
-    def test_run_pass_manager_failure_raises_value_error(self):
+    def test_run_post_boxing_logic_invalid_return_type(self):
         qc = _simple_circuit()
-        mock_pm = MagicMock(spec=PassManager)
-        mock_pm.run.side_effect = RuntimeError("Transpilation failed")
+        for invalid_return in (None, "circuit", 123):
+            with self.assertRaises(TypeError):
+                MitigationTask._run_post_boxing_logic(qc, lambda circ, r=invalid_return: r)
+
+    def test_run_post_boxing_logic_failure_raises_value_error(self):
+        qc = _simple_circuit()
+        mock_logic = MagicMock(side_effect=RuntimeError("Transpilation failed"))
         with self.assertRaises(ValueError):
-            MitigationTask._run_pass_manager(qc, mock_pm)
+            MitigationTask._run_post_boxing_logic(qc, mock_logic)
 
 
 # ---------------------------------------------------------------------------
@@ -1328,41 +1338,30 @@ class TestMitigationTaskPrepare(unittest.TestCase):
         self.assertIsInstance(program, QuantumProgram)
         self.assertEqual(len(program.items), 1)
 
-    def test_prepare_with_pass_manager(self):
-        """Passing ``post_boxing_transpilation`` to ``prepare`` should run it on the template circuit."""
+    def test_prepare_with_post_boxing_logic(self):
+        """Passing ``post_boxing_logic`` to ``prepare`` should run it on the template circuit."""
         task = MitigationTask()
-        mock_pm = MagicMock(spec=PassManager)
         dummy_transpiled_circuit = QuantumCircuit(2)
-        mock_pm.run.return_value = dummy_transpiled_circuit
+        mock_logic = MagicMock(return_value=dummy_transpiled_circuit)
 
-        with patch.object(
-            MitigationTask, "_run_pass_manager", wraps=MitigationTask._run_pass_manager
-        ) as mock_run_pm:
-            program = task.prepare(
-                self.circuit, self.obs, parameters=None, post_boxing_transpilation=mock_pm
-            )
-            mock_run_pm.assert_called_once()
-            template_arg, pm_arg = mock_run_pm.call_args[0]
-            self.assertIsInstance(template_arg, QuantumCircuit)
-            self.assertIs(pm_arg, mock_pm)
-
+        program = task.prepare(
+            self.circuit, self.obs, parameters=None, post_boxing_logic=mock_logic
+        )
+        mock_logic.assert_called_once()
+        self.assertIsInstance(mock_logic.call_args[0][0], QuantumCircuit)
         self.assertIs(program.items[0].circuit, dummy_transpiled_circuit)
 
-    def test_prepare_with_invalid_pass_manager_raises(self):
-        """Passing an invalid ``post_boxing_transpilation`` to ``prepare`` should raise TypeError."""
+    def test_prepare_with_invalid_post_boxing_logic_raises(self):
+        """Passing an invalid ``post_boxing_logic`` to ``prepare`` should raise TypeError."""
         task = MitigationTask()
         with self.assertRaises(TypeError):
-            task.prepare(
-                self.circuit, self.obs, parameters=None, post_boxing_transpilation="not_a_pm"
-            )
+            task.prepare(self.circuit, self.obs, parameters=None, post_boxing_logic="not_callable")
 
     def test_prepare_with_post_circuit_error_checks_pass(self):
         """Test ``prepare`` with a real pass manager containing ``AddPostCircuitNonMarkovianErrorChecks``."""
         task = MitigationTask()
         pm = PassManager([AddPostCircuitNonMarkovianErrorChecks(x_pulse_type="rx")])
-        program = task.prepare(
-            self.circuit, self.obs, parameters=None, post_boxing_transpilation=pm
-        )
+        program = task.prepare(self.circuit, self.obs, parameters=None, post_boxing_logic=pm.run)
         template_circuit = program.items[0].circuit
         reg_names = [reg.name for reg in template_circuit.cregs]
         self.assertIn("_meas", reg_names)
