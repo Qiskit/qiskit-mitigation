@@ -54,7 +54,7 @@ basetest = [
 ]
 test = [
     "qiskit-mitigation[basetest]",
-    "qiskit-ibm-runtime>=0.49.0",
+    "qiskit-ibm-runtime>=0.51.0",
 ]
 style = [
     "ruff==0.17.3",
@@ -70,7 +70,7 @@ lint = [
 ]
 notebook-dependencies = [
     "qiskit-mitigation",
-    "qiskit-ibm-runtime>=0.49.0",
+    "qiskit-ibm-runtime>=0.51.0",
 ]
 docs = [
     "qiskit-mitigation[notebook-dependencies]",
