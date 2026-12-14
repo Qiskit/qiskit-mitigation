@@ -25,7 +25,6 @@ from qiskit.quantum_info import SparsePauliOp
 from samplomatic.quantum_program import QuantumProgramResult
 from samplomatic.utils import find_unique_box_instructions
 
-from qiskit_mitigation.trex import TREX
 from qiskit_mitigation.utils.meas_qubits import derive_meas_qubits
 
 if TYPE_CHECKING:
@@ -46,6 +45,7 @@ def load_tasks_from_result(
     """
     from qiskit_mitigation.mitigation_task import MitigationTask
     from qiskit_mitigation.pec import PEC
+    from qiskit_mitigation.trex import TREX
     from qiskit_mitigation.zne.gate_folding import GateFolding
     from qiskit_mitigation.zne.pea import PEA
 
@@ -97,48 +97,6 @@ def load_tasks_from_result(
             case _:
                 raise ValueError("Unknown mitigation type in one of the passthrough data items.")
     return tasks
-
-
-def _run_custom_boxing(
-    circuit: QuantumCircuit,
-    boxing_logic: Callable[[QuantumCircuit], QuantumCircuit],
-) -> QuantumCircuit:
-    """Validate and run a custom boxing function on a circuit.
-
-    Args:
-        circuit: The circuit to box.
-        boxing_logic: A callable that receives a circuit and returns a boxed circuit, for example
-            ``pass_manager.run``.
-
-    Returns:
-        The boxed circuit returned by ``boxing_logic``.
-
-    Raises:
-        TypeError: If ``boxing_logic`` is not callable, ``circuit`` is not an instance of
-            :class:`~qiskit.circuit.QuantumCircuit`, or ``boxing_logic`` does not return a
-            :class:`~qiskit.circuit.QuantumCircuit`.
-        ValueError: If ``boxing_logic`` fails to run on the circuit.
-    """
-    if not callable(boxing_logic):
-        raise TypeError(
-            f"custom_boxing_options must be a dict or a callable, got {type(boxing_logic).__name__}."
-        )
-    if not isinstance(circuit, QuantumCircuit):
-        raise TypeError(
-            f"circuit must be an instance of QuantumCircuit, got {type(circuit).__name__}."
-        )
-    try:
-        boxed_circuit = boxing_logic(circuit)
-    except Exception as ex:
-        raise ValueError(
-            f"Failed to run the custom boxing function with the following error, {ex}"
-        ) from ex
-    if not isinstance(boxed_circuit, QuantumCircuit):
-        raise TypeError(
-            "The custom boxing function must return a boxed QuantumCircuit, "
-            f"got {type(boxed_circuit).__name__}."
-        )
-    return boxed_circuit
 
 
 def find_combined_unique_layers(
@@ -247,6 +205,8 @@ def find_combined_unique_layers(
 
     # The TREX options are added before the measured qubits are derived, as ``prepare`` does
     if trex:
+        from qiskit_mitigation.trex import TREX
+
         boxing_options_list = [
             TREX._edit_boxing_options(options) for options in boxing_options_list
         ]

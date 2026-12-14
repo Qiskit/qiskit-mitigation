@@ -31,6 +31,8 @@ from samplomatic import build
 from samplomatic.quantum_program import QuantumProgram, QuantumProgramResult, SamplexItem
 from samplomatic.transpiler import generate_boxing_pass_manager
 
+from qiskit_mitigation.utils.custom_boxing import _run_custom_boxing
+
 
 class TREX:
     """Mitigates readout errors in expectation values using the Twirled Readout Error eXtinction (TREX) method.
@@ -256,9 +258,6 @@ class TREX:
                 does not return a :class:`~qiskit.circuit.QuantumCircuit`.
         """
         if boxing_options is not None and not isinstance(boxing_options, dict):
-            # Imported here to avoid a circular import, as ``utils.utils`` imports this module.
-            from qiskit_mitigation.utils.utils import _run_custom_boxing
-
             return _run_custom_boxing(circuit, boxing_options)
         if boxing_options is None:
             boxing_options = {}

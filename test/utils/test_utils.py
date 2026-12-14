@@ -25,7 +25,6 @@ from qiskit.quantum_info import PauliLindbladMap, SparsePauliOp
 from qiskit_mitigation import PEC, MitigationTask
 from qiskit_mitigation.trex import TREX
 from qiskit_mitigation.utils.utils import (
-    _run_custom_boxing,
     find_combined_unique_layers,
     load_tasks_from_result,
 )
@@ -80,21 +79,6 @@ def _simple_circuit(num_qubits: int = 2) -> QuantumCircuit:
 # ---------------------------------------------------------------------------
 # load_tasks_from_result — passthrough_data type validation
 # ---------------------------------------------------------------------------
-
-
-class TestRunCustomBoxing(unittest.TestCase):
-    """Tests for ``_run_custom_boxing``."""
-
-    def test_returns_boxed_circuit(self):
-        """The circuit returned by the boxing function is returned."""
-        circuit = QuantumCircuit(1)
-        boxed = QuantumCircuit(1)
-        self.assertIs(_run_custom_boxing(circuit, lambda _: boxed), boxed)
-
-    def test_circuit_must_be_quantum_circuit(self):
-        """A circuit that is not a ``QuantumCircuit`` raises ``TypeError``."""
-        with self.assertRaisesRegex(TypeError, "circuit must be an instance of QuantumCircuit"):
-            _run_custom_boxing("not a circuit", lambda circuit: circuit)
 
 
 class TestLoadTasksFromResultPassthroughType(unittest.TestCase):

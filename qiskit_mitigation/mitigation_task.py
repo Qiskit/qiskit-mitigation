@@ -41,6 +41,7 @@ from samplomatic.transpiler import generate_boxing_pass_manager
 from samplomatic.utils import find_unique_box_instructions, get_annotation, undress_box
 
 from qiskit_mitigation.trex import TREX
+from qiskit_mitigation.utils.custom_boxing import _run_custom_boxing
 from qiskit_mitigation.utils.expectation_values import (
     _compute_single_term_exp_val_with_twirl_variance,
     executor_expectation_values,
@@ -55,7 +56,6 @@ from qiskit_mitigation.utils.measurement_bases import (
     _pauli_to_ints,
     get_measurement_bases,
 )
-from qiskit_mitigation.utils.utils import _run_custom_boxing
 
 
 class MitigationTask:
