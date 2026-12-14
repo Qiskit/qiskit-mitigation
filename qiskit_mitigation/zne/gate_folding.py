@@ -268,9 +268,13 @@ class GateFolding(MitigationTask):
     ) -> tuple[QuantumProgramItemResult, PauliLindbladMap | np.ndarray | None]:
         """Extract data from ``results`` and ``measure_noise_data``."""
         if isinstance(results, QuantumProgramResult):
-            item_results = results[
-                self._program_item_index : self._program_item_index + len(self.noise_factors)
-            ]
+            start = self._program_item_index
+            if start is None:
+                raise ValueError(
+                    "The program item index of the task is not set. Call ``prepare`` with a "
+                    "quantum program before extracting the task results from a program result."
+                )
+            item_results = results[start : start + len(self.noise_factors)]
             if self.trex is not None and measure_noise_data is None:
                 if self.trex.has_calibration_result():
                     measure_noise_data = self.trex.compute_noise_model(results)

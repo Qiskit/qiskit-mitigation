@@ -1058,6 +1058,15 @@ class TestGateFoldingExtractItemsListData(unittest.TestCase):
 
         self.assertIsNone(noise_data)
 
+    def test_raises_when_program_item_index_none_and_full_result(self):
+        """A ``QuantumProgramResult`` input must raise if the program item index is not set."""
+        gf = GateFolding()
+        gf.noise_factors = np.array(NOISE_FACTORS)
+
+        result = QuantumProgramResult(data=[{"_meas": _z_data(n)} for n in LINEAR_ONES])
+        with self.assertRaisesRegex(ValueError, "program item index"):
+            gf._extract_items_list_data(result, None)
+
 
 # ---------------------------------------------------------------------------
 # GateFolding.create_instance_from_passthrough_data

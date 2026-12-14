@@ -49,7 +49,15 @@ class TREX:
         self.tasks = []
         self.noise_model = None
         self.boxed_circuit = None
-        self._program_item_index = None
+        self._program_item_index: int | None = None
+
+    @property
+    def program_item_index(self) -> int | None:
+        """The index of the TREX calibration item in the quantum program.
+
+        ``None`` if :meth:`prepare` has not been called yet.
+        """
+        return self._program_item_index
 
     @staticmethod
     def _edit_boxing_options(boxing_options: dict | None) -> dict:
