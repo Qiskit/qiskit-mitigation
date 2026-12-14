@@ -24,9 +24,12 @@ from qiskit.circuit import Parameter
 from qiskit.primitives import PubResult
 from qiskit.primitives.containers.observables_array import ObservablesArray
 from qiskit.quantum_info import Pauli, SparsePauliOp
+from qiskit.transpiler import PassManager
+from qiskit_mitigation.postselection.passes import AddPostCircuitNonMarkovianErrorChecks
 from qiskit_mitigation.trex import TREX
 from qiskit_mitigation.zne.gate_folding import GateFolding
 from samplomatic.quantum_program import QuantumProgram, QuantumProgramResult
+from samplomatic.transpiler import generate_boxing_pass_manager
 
 from ..trim_helpers import TrimMeasurementsTestsMixin
 
@@ -136,6 +139,13 @@ class TestGateFoldingBoxCircuit(unittest.TestCase):
         self.gf = GateFolding()
         self.circuit = _simple_circuit()
 
+    def test_pass_manager_is_used_for_boxing(self):
+        """A ``PassManager`` is used as is, without the GateFolding default options."""
+        pass_manager = generate_boxing_pass_manager(enable_gates=True, enable_measures=True)
+        boxed = self.gf._box_circuit(self.circuit, pass_manager.run)
+        self.assertTrue(any(inst.operation.name == "box" for inst in boxed.data))
+        self.assertIn("_meas", [r.name for r in boxed.cregs])
+
     def test_returns_quantum_circuit(self):
         """The boxed circuit must be a :class:`~qiskit.QuantumCircuit`."""
         boxed = self.gf._box_circuit(self.circuit, {})
@@ -200,6 +210,22 @@ class TestGateFoldingPrepare(unittest.TestCase):
             self.circuit, self.observables, parameters=None, noise_factors=(1, 3, 5)
         )
         self.assertEqual(len(program.items), 3)
+
+    def test_prepare_with_post_boxing_logic(self):
+        """Passing ``post_boxing_logic`` to ``prepare`` should run it on each template circuit."""
+        pm = PassManager([AddPostCircuitNonMarkovianErrorChecks(x_pulse_type="rx")])
+        program = self.gf.prepare(
+            self.circuit,
+            self.observables,
+            parameters=None,
+            post_boxing_logic=pm.run,
+            noise_factors=(1, 3),
+        )
+        self.assertEqual(len(program.items), 2)
+        for item in program.items:
+            reg_names = [reg.name for reg in item.circuit.cregs]
+            self.assertIn("_meas", reg_names)
+            self.assertIn("_meas_ps", reg_names)
 
     def test_noise_factors_saved_as_float_array(self):
         """``noise_factors`` must be stored as a float ndarray."""
@@ -511,6 +537,51 @@ class TestCalculateExtrapolatedExpectationValues(unittest.TestCase):
         )[0]
         np.testing.assert_allclose(zero_exp_vals, [LINEAR_ZERO_NOISE], atol=1e-10)
 
+    def test_6d_data_with_postselect_mask(self):
+        """Test _calculate_extrapolated_expectation_values with 6D data and postselect_mask."""
+        # 6D shape: (noise_factors, R, bases, params, S, bits) -> (3, 2, 1, 1, 4, 1)
+        data_6d = np.zeros((3, 2, 1, 1, 4, 1), dtype=bool)
+        postselect_mask = np.ones((3, 2, 1, 1, 4), dtype=bool)
+        res = GateFolding._calculate_extrapolated_expectation_values(
+            data_6d,
+            _obs("Z"),
+            param_shape=(1,),
+            param_basis_pairs=[((0,), "Z")],
+            noise_factors=NOISE_FACTORS,
+            extrapolated_noise_factors=[],
+            extrapolator=["linear"],
+            postselect_mask=postselect_mask,
+        )
+        self.assertEqual(len(res), 8)
+
+    def test_postselect_mask_dropping_whole_randomizations(self):
+        """Randomizations with no kept shots do not count towards the fit standard errors."""
+        # Shape: (noise_factors, R, configs, S, bits) -> (3, 4, 1, 16, 1)
+        rng = np.random.default_rng(7)
+        data_5d = rng.random((3, 4, 1, 16, 1)) < 0.3
+        kwargs = {
+            "observables": _obs("Z"),
+            "param_shape": (1,),
+            "param_basis_pairs": [((0,), "Z")],
+            "noise_factors": NOISE_FACTORS,
+            "extrapolated_noise_factors": [0.0, 2.0],
+            "extrapolator": ["linear"],
+        }
+        for num_kept in (1, 2):
+            with self.subTest(num_kept=num_kept):
+                postselect_mask = np.zeros((3, 4, 1, 16), dtype=bool)
+                postselect_mask[:, :num_kept] = True
+                masked = GateFolding._calculate_extrapolated_expectation_values(
+                    data_5d, postselect_mask=postselect_mask, **kwargs
+                )
+                # Same as never having run the dropped randomizations
+                expected = GateFolding._calculate_extrapolated_expectation_values(
+                    data_5d[:, :num_kept], **kwargs
+                )
+                self.assertTrue(np.all(expected[1] > 0))
+                for index in (0, 1, 5, 6):
+                    np.testing.assert_allclose(masked[index], expected[index], atol=1e-12)
+
 
 # ---------------------------------------------------------------------------
 # GateFolding.compute_expectation_value_gate_folding  (static method)
@@ -538,6 +609,27 @@ class TestComputeExpectationValueFateFolding(unittest.TestCase):
         return GateFolding.compute_expectation_value_gate_folding(
             self._item_results() if item_results is None else item_results, **params
         )
+
+    def test_compute_expectation_value_with_postselect_mask_function(self):
+        """``compute_expectation_value_gate_folding`` with ``postselect_mask_function``."""
+        # 4 shots: 2 zeros, 2 ones
+        data = np.array([[[[False], [True], [False], [True]]]], dtype=bool)  # (1, 1, 4, 1)
+        item_results = [{"_meas": data} for _ in NOISE_FACTORS]
+
+        def mask_fn(_res):
+            return np.array([[[True, False, True, False]]])
+
+        pub_result = GateFolding.compute_expectation_value_gate_folding(
+            item_results,
+            observables=_obs("Z"),
+            param_shape=(1,),
+            param_basis_pairs=[((0,), "Z")],
+            noise_factors=NOISE_FACTORS,
+            extrapolator=["linear"],
+            broadcast_obs_and_params=True,
+            postselect_mask_function=mask_fn,
+        )
+        np.testing.assert_allclose(pub_result.data.evs, [1.0])
 
     # ------------------------------------------------------------------
     # Input validation
@@ -884,6 +976,19 @@ class TestGateFoldingPostprocess(unittest.TestCase):
         result = gf.postprocess([{"_meas": fake_meas}, {"_meas": fake_meas}])
         self.assertIsInstance(result, PubResult)
 
+    def test_postprocess_with_postselect_mask_function(self):
+        """``GateFolding.postprocess`` forwards ``postselect_mask_function``."""
+        gf = self._make_minimal_gate_folding()
+        gf.param_shape = (1,)
+        data = np.array([[[[False], [True], [False], [True]]]], dtype=bool)
+        item_results = [{"_meas": data} for _ in NOISE_FACTORS]
+
+        def mask_fn(_res):
+            return np.array([[[True, False, True, False]]])
+
+        pub_result = gf.postprocess(item_results, postselect_mask_function=mask_fn)
+        np.testing.assert_allclose(pub_result.data.evs, [1.0])
+
     def test_postprocess_unsupported_version_raises(self):
         """``postprocess`` must raise ValueError when task VERSION is unsupported."""
         qc = QuantumCircuit(1)
@@ -988,6 +1093,15 @@ class TestGateFoldingExtractItemsListData(unittest.TestCase):
             _item_results, noise_data = gf._extract_items_list_data(result, None)
 
         self.assertIsNone(noise_data)
+
+    def test_raises_when_program_item_index_none_and_full_result(self):
+        """A ``QuantumProgramResult`` input must raise if the program item index is not set."""
+        gf = GateFolding()
+        gf.noise_factors = np.array(NOISE_FACTORS)
+
+        result = QuantumProgramResult(data=[{"_meas": _z_data(n)} for n in LINEAR_ONES])
+        with self.assertRaisesRegex(ValueError, "program item index"):
+            gf._extract_items_list_data(result, None)
 
 
 # ---------------------------------------------------------------------------

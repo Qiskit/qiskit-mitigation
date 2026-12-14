@@ -35,6 +35,10 @@ The most straightforward way to install the ``qiskit-mitigation`` package is via
 
     pip install 'qiskit-mitigation'
 
+Pre-built wheels are available for Linux (x86_64, aarch64), macOS (arm64, x86_64) and Windows (x86_64).
+On any other platform, ``pip`` builds the package from its source distribution, which requires a Rust
+toolchain (see the note in :ref:`Option 2`).
+
 
 .. _Option 2:
 
@@ -42,6 +46,12 @@ Option 2: Install from source
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
 If you plan to develop in the repository or run the notebooks locally, you should install from source.
+
+.. note::
+
+    ``qiskit-mitigation`` contains a compiled Rust extension, which is built during installation from
+    source. This requires a recent stable `Rust toolchain <https://www.rust-lang.org/tools/install>`__,
+    for example installed with ``rustup``.
 
 First, clone the ``qiskit-mitigation`` repository.
 

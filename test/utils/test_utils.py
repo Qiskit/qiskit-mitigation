@@ -31,6 +31,7 @@ from qiskit_mitigation.utils.utils import (
 from qiskit_mitigation.zne.gate_folding import GateFolding
 from qiskit_mitigation.zne.pea import PEA
 from samplomatic.quantum_program import QuantumProgram, QuantumProgramResult
+from samplomatic.transpiler import generate_boxing_pass_manager
 from samplomatic.utils import find_unique_box_instructions
 
 from ..trim_helpers import eigenstate_circuit, layer_refs
@@ -562,7 +563,10 @@ class TestFindCombinedUniqueLayersWithMitigationTypes(unittest.TestCase):
         meas_qubits_list = meas_qubits_list or [None] * len(circuits)
         cal_qubits = TREX._calibration_qubits(circuits, meas_qubits_list)
         boxed = trex._prepare_calibration_circuit(
-            max(cal_qubits) + 1, options, cal_qubits, disable_measure_noise_injection=True
+            max(circuit.num_qubits for circuit in circuits),
+            options,
+            cal_qubits,
+            disable_measure_noise_injection=True,
         )
         return find_unique_box_instructions(
             instructions=boxed, normalize_annotations=None, undress_boxes=True
@@ -644,6 +648,18 @@ class TestFindCombinedUniqueLayersWithMitigationTypes(unittest.TestCase):
         self.assertIn(calibration, layers)
         measures = [op for op in calibration.operation.body.data if op.operation.name == "measure"]
         self.assertEqual(len(measures), 2)
+
+    def test_trex_true_calibration_layer_acts_on_the_qubits_of_the_circuits(self):
+        """The calibration layer acts on the qubits of the circuits even when they are wider than
+        the highest measured qubit."""
+        circuit = QuantumCircuit(5)
+        circuit.cx(1, 2)
+        layers = find_combined_unique_layers(
+            [circuit], box_types="measurement", observables=[[SparsePauliOp("IIZZI")]], trex=True
+        )
+        self.assertEqual(len(layers), 2)
+        for layer in layers:
+            self.assertLessEqual(set(layer.qubits), set(circuit.qubits))
 
     def test_trex_true_gives_all_the_noise_layers_needed_by_pec_prepare(self):
         """With noise injection on all the boxes, every layer ``PEC.prepare`` needs is returned,
@@ -760,6 +776,45 @@ class TestFindCombinedUniqueLayersWithMitigationTypes(unittest.TestCase):
             [self.circuit, self.circuit],
             custom_boxing_options={"enable_measures": True},
             box_types="all",
+        )
+        self.assertTrue(len(layers) > 0)
+
+    def test_single_pass_manager_applies_to_all_circuits(self):
+        """A single ``PassManager`` passed as custom_boxing_options must work for multiple circuits."""
+        pass_manager = generate_boxing_pass_manager(enable_gates=True, enable_measures=True)
+        layers = find_combined_unique_layers(
+            [self.circuit, self.circuit],
+            custom_boxing_options=pass_manager.run,
+            box_types="all",
+        )
+        self.assertTrue(len(layers) > 0)
+        expected = find_combined_unique_layers(
+            [self.circuit, self.circuit],
+            custom_boxing_options={"enable_gates": True, "enable_measures": True},
+            box_types="all",
+        )
+        self.assertEqual(len(layers), len(expected))
+
+    def test_list_of_pass_managers_and_dicts_per_circuit(self):
+        """A list mixing ``PassManager`` and dict entries (one per circuit) must be accepted."""
+        pass_manager = generate_boxing_pass_manager(enable_gates=True, enable_measures=True)
+        layers = find_combined_unique_layers(
+            [self.circuit, self.circuit],
+            custom_boxing_options=[pass_manager.run, {"enable_measures": True}],
+            box_types="all",
+        )
+        self.assertTrue(len(layers) > 0)
+
+    def test_pass_manager_with_trex(self):
+        """``PassManager`` options are accepted together with ``trex`` and ``trex_custom_boxing_options``."""
+        pass_manager = generate_boxing_pass_manager(enable_gates=True, enable_measures=True)
+        trex_pass_manager = generate_boxing_pass_manager(enable_measures=True)
+        layers = find_combined_unique_layers(
+            [self.circuit],
+            custom_boxing_options=pass_manager.run,
+            box_types="measurement",
+            trex=True,
+            trex_custom_boxing_options=trex_pass_manager.run,
         )
         self.assertTrue(len(layers) > 0)
 

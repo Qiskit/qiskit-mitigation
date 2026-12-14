@@ -1,0 +1,8 @@
+---
+fixes:
+  - |
+    Fixed the ``stds`` field returned by :meth:`.MitigationTask.compute_expectation_value` and
+    :meth:`.PEC.compute_expectation_value_pec` when ``broadcast_obs_and_params`` is ``False``. The
+    variances computed by ``executor_expectation_values`` were previously returned as standard deviations,
+    and are now converted to standard deviations by taking their square root, so the returned values and the
+    error bars derived from them may change.

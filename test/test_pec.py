@@ -18,19 +18,27 @@ import unittest
 from unittest.mock import MagicMock, patch
 
 import numpy as np
-import pytest
 from qiskit import QuantumCircuit
 from qiskit.circuit import Parameter
-from qiskit.exceptions import MissingOptionalLibraryError
 from qiskit.primitives import PubResult
 from qiskit.primitives.containers.observables_array import ObservablesArray
 from qiskit.quantum_info import Pauli, PauliLindbladMap, SparsePauliOp
-from qiskit.transpiler import CouplingMap
+from qiskit.transpiler import CouplingMap, PassManager
 from qiskit_mitigation.mitigation_task import MitigationTask
-from qiskit_mitigation.pec import HAS_SLC, PEC
+from qiskit_mitigation.pec import PEC
+from qiskit_mitigation.postselection.passes import AddPostCircuitNonMarkovianErrorChecks
+from qiskit_mitigation.slc.bounds import (
+    compute_backward_bounds,
+    compute_forward_bounds,
+    compute_local_scales,
+    merge_bounds,
+    tighten_with_speed_limit,
+)
+from qiskit_mitigation.slc.utils import generate_noise_model_paulis
 from qiskit_mitigation.trex import TREX
 from samplomatic import InjectNoise
 from samplomatic.quantum_program import QuantumProgram
+from samplomatic.transpiler import generate_boxing_pass_manager
 from samplomatic.utils import get_annotation
 
 from .trim_helpers import LearnedLayersTestsMixin, TrimMeasurementsTestsMixin
@@ -113,6 +121,21 @@ class TestPECBoxCircuit(unittest.TestCase):
     def setUp(self):
         self.pec = PEC()
         self.circuit = _simple_circuit()
+
+    def test_pass_manager_is_used_without_pec_options(self):
+        """A ``PassManager`` boxes the circuit as is; PEC options are not enforced on it."""
+        pass_manager = generate_boxing_pass_manager(enable_measures=True, enable_gates=False)
+        result = self.pec._box_circuit(self.circuit, pass_manager.run)
+        self.assertTrue(any(inst.operation.name == "box" for inst in result.data))
+        self.assertIn("_meas", [r.name for r in result.cregs])
+
+    def test_pass_manager_is_not_overridden_by_pec_options(self):
+        """A ``PassManager`` that disables gates is kept as given, not overridden to enable gates
+        like the PEC options do for a dict."""
+        no_gates = generate_boxing_pass_manager(enable_gates=False, enable_measures=True)
+        pec_default = self.pec._box_circuit(_simple_circuit(), {"enable_measures": True})
+        from_pass_manager = self.pec._box_circuit(_simple_circuit(), no_gates.run)
+        self.assertNotEqual(from_pass_manager, pec_default)
 
     def test_enable_gates_injected_when_absent(self):
         """``enable_gates=True`` must be forwarded to ``generate_boxing_pass_manager``
@@ -590,6 +613,25 @@ class TestComputeExpectationValuePEC(unittest.TestCase):
         )
         self.assertIsInstance(result, PubResult)
 
+    def test_compute_expectation_value_pec_with_postselect_mask_function(self):
+        """``compute_expectation_value_pec`` with ``postselect_mask_function``."""
+        data = np.array([[[[False], [True], [False], [True]]]], dtype=bool)  # shape (1, 1, 4, 1)
+        pec_signs = np.zeros((1, 1, 0), dtype=bool)
+        item_result = {"_meas": data, "pauli_signs": pec_signs}
+
+        def mask_fn(_res):
+            return np.array([[[True, False, True, False]]])
+
+        pub_result = PEC.compute_expectation_value_pec(
+            item_result,
+            observables=[SparsePauliOp("Z")],
+            gamma=1.0,
+            broadcast_obs_and_params=False,
+            meas_bases=[Pauli("Z")],
+            postselect_mask_function=mask_fn,
+        )
+        np.testing.assert_allclose(pub_result.data.evs, 1.0)
+
 
 # ---------------------------------------------------------------------------
 # PEC._process_broadcasted_expectation_values_pec  (static method)
@@ -824,6 +866,21 @@ class TestPECPrepare(unittest.TestCase):
         self.assertIsInstance(program, QuantumProgram)
         self.assertEqual(len(program.items), 1)
 
+    def test_prepare_with_post_boxing_logic(self):
+        """Passing ``post_boxing_logic`` to ``prepare`` should run it on the template circuit."""
+        pec = PEC()
+        qc = _simple_circuit()
+        obs = [SparsePauliOp("ZZ")]
+        noise_map = self._noise_maps_for_circuit(qc)
+        pm = PassManager([AddPostCircuitNonMarkovianErrorChecks(x_pulse_type="rx")])
+        program = pec.prepare(
+            qc, obs, parameters=None, post_boxing_logic=pm.run, noise_maps=noise_map
+        )
+        template_circuit = program.items[0].circuit
+        reg_names = [reg.name for reg in template_circuit.cregs]
+        self.assertIn("_meas", reg_names)
+        self.assertIn("_meas_ps", reg_names)
+
     def test_gamma_set_after_prepare(self):
         """``pec.gamma`` must be set after :meth:`prepare`."""
         pec = PEC()
@@ -885,6 +942,97 @@ class TestPECPrepare(unittest.TestCase):
                 shots_per_randomization=128,
                 quantum_program=program,
             )
+
+    def _pec_pass_manager(self):
+        """Return a boxing pass manager equivalent to the PEC boxing options."""
+        return generate_boxing_pass_manager(
+            enable_gates=True,
+            enable_measures=True,
+            measure_annotations="change_basis",
+            inject_noise_targets="gates",
+            inject_noise_strategy="uniform_modification",
+        )
+
+    def test_prepare_with_pass_manager_matches_equivalent_dict(self):
+        """``prepare`` with a ``PassManager`` equal to the PEC options gives the same gamma as a dict."""
+        qc = _simple_circuit()
+        obs = [SparsePauliOp("ZZ")]
+        noise_map = self._noise_maps_for_circuit(qc)
+        pass_manager = self._pec_pass_manager()
+
+        pec_dict = PEC()
+        pec_dict.prepare(qc, obs, parameters=None, noise_maps=noise_map, noise_gain=0.5)
+        pec_pm = PEC()
+        program = pec_pm.prepare(
+            qc,
+            obs,
+            parameters=None,
+            noise_maps=noise_map,
+            custom_boxing_options=pass_manager.run,
+            noise_gain=0.5,
+        )
+        self.assertIsInstance(program, QuantumProgram)
+        self.assertEqual(pec_pm.custom_boxing_options, pass_manager.run)
+        self.assertAlmostEqual(pec_pm.gamma, pec_dict.gamma)
+
+    def test_prepare_with_pass_manager_rejects_slc_local_scales(self):
+        """``prepare`` must reject a ``PassManager`` together with ``noise_gain='slc_local_scales'``."""
+        pec = PEC()
+        pec._slc_local_scales = {"ref": np.array([1.0])}
+        pec._slc_reduced_gamma = 1.0
+        with self.assertRaisesRegex(ValueError, "cannot be a callable"):
+            pec.prepare(
+                _simple_circuit(),
+                [SparsePauliOp("ZZ")],
+                parameters=None,
+                noise_maps={},
+                custom_boxing_options=self._pec_pass_manager().run,
+                noise_gain="slc_local_scales",
+            )
+
+    def test_find_unique_layers_reuses_boxed_circuit_for_same_pass_manager(self):
+        """The saved boxed circuit is reused when the same ``PassManager`` object is given again."""
+        pec = PEC()
+        qc = _simple_circuit()
+        pass_manager = self._pec_pass_manager()
+        pec.prepare(
+            qc,
+            [SparsePauliOp("ZZ")],
+            parameters=None,
+            noise_maps=self._noise_maps_for_circuit(qc),
+            custom_boxing_options=pass_manager.run,
+        )
+        self.assertIs(pec._get_saved_boxed_circuit(qc, pass_manager.run), pec.boxed_circuit)
+        self.assertIsNone(pec._get_saved_boxed_circuit(qc, self._pec_pass_manager().run))
+
+    def test_prepare_with_pass_manager_sets_noise_scales(self):
+        """``prepare`` must pass the ``noise_scales`` to the samplex, like it does for a dict, when a
+        ``PassManager`` annotates the boxes with a uniform noise modification."""
+        qc = _simple_circuit()
+        noise_map = self._noise_maps_for_circuit(qc)
+        scales = {}
+        for name, boxing_options in (
+            ("dict", None),
+            ("pass manager", self._pec_pass_manager().run),
+        ):
+            program = PEC().prepare(
+                qc,
+                [SparsePauliOp("ZZ")],
+                parameters=None,
+                noise_maps=noise_map,
+                custom_boxing_options=boxing_options,
+                noise_gain=0.25,
+            )
+            arguments = program.items[0].samplex_arguments
+            scales[name] = {
+                ref: arguments[f"noise_scales.{ref}"]
+                for ref in noise_map
+                if f"noise_scales.{ref}" in arguments
+            }
+        self.assertEqual(set(scales["pass manager"]), set(noise_map))
+        self.assertEqual(scales["pass manager"], scales["dict"])
+        for scale in scales["pass manager"].values():
+            self.assertAlmostEqual(float(scale), -0.75)
 
     def test_explicit_noise_gain_float(self):
         """Passing a numeric ``noise_gain`` (not 'auto') must work without error."""
@@ -1021,6 +1169,39 @@ class TestPECPostprocess(unittest.TestCase):
         }
         result = pec.postprocess(item_result)
         self.assertIsInstance(result, PubResult)
+
+    def test_postprocess_with_postselect_mask_function(self):
+        """``postprocess`` forwards ``postselect_mask_function`` properly."""
+        pec = PEC()
+        qc = _simple_circuit()
+        obs = [SparsePauliOp("ZZ")]
+        noise_map = self._noise_maps_for_circuit(qc)
+        pec.prepare(qc, obs, parameters=None, noise_maps=noise_map)
+
+        data = np.array(
+            [
+                [
+                    [
+                        [False, False],
+                        [True, False],
+                        [False, False],
+                        [True, False],
+                    ]
+                ]
+            ],
+            dtype=bool,
+        )
+        pec_signs = np.zeros((1, 1, 0), dtype=bool)
+        item_result = {
+            "_meas": data,
+            "pauli_signs": pec_signs,
+        }
+
+        def mask_fn(_res):
+            return np.array([[[True, False, True, False]]])
+
+        result = pec.postprocess(item_result, postselect_mask_function=mask_fn)
+        np.testing.assert_allclose(result.data.evs, [1.0])
 
     def test_postprocess_unsupported_version_raises(self):
         """``postprocess`` must raise ValueError when task VERSION is unsupported."""
@@ -1164,8 +1345,6 @@ def _mock_slc_noise_maps(
     rate: float = 0.01,
 ) -> dict[str, PauliLindbladMap]:
     """Return mock learned noise maps for testing SLC integration."""
-    from qiskit_addon_slc.utils import generate_noise_model_paulis
-
     pec_layers = [
         layer
         for layer in pec.find_unique_layers(circuit, custom_boxing_options)
@@ -1188,6 +1367,29 @@ class TestPECSlc(unittest.TestCase):
 
     # -- init ---------------------------------------------------------------
 
+    def test_validate_slc_settings_rejects_pass_manager_with_slc(self):
+        """A ``PassManager`` cannot carry the SLC settings, so it is rejected with SLC."""
+        pec = PEC()
+        pec._slc_local_scales = {"ref": np.array([1.0])}
+        pec._slc_reduced_gamma = 1.0
+        pass_manager = generate_boxing_pass_manager(enable_measures=True)
+        with self.assertRaisesRegex(ValueError, "cannot be a callable"):
+            pec._validate_slc_settings("slc_local_scales", pass_manager.run)
+
+    def test_validate_slc_settings_accepts_pass_manager_without_slc(self):
+        """A ``PassManager`` is returned unchanged when SLC is not used."""
+        pass_manager = generate_boxing_pass_manager(enable_measures=True)
+        result = PEC()._validate_slc_settings(0.5, pass_manager.run)
+        self.assertEqual(result, pass_manager.run)
+
+    def test_compute_bounds_rejects_pass_manager(self):
+        """The SLC bounds need the ``inject_noise_strategy`` option, so a ``PassManager`` is rejected."""
+        pass_manager = generate_boxing_pass_manager(enable_measures=True)
+        with self.assertRaisesRegex(ValueError, "cannot be a callable"):
+            PEC().generate_slc_bounds_computation_input(
+                _simple_circuit(), custom_boxing_options=pass_manager.run
+            )
+
     def test_init_slc_attributes_are_none(self):
         """All SLC attributes must be ``None`` on a fresh instance."""
         pec = PEC()
@@ -1200,12 +1402,6 @@ class TestPECSlc(unittest.TestCase):
 
     # -- generate_slc_bounds_computation_input -------------
 
-    def test_compute_bounds_raises_when_slc_missing(self):
-        """Without the optional dependency, a ``MissingOptionalLibraryError`` must be raised."""
-        with patch.object(HAS_SLC, "_bool", False), self.assertRaises(MissingOptionalLibraryError):
-            PEC().generate_slc_bounds_computation_input(_simple_circuit())
-
-    @pytest.mark.skipif(not HAS_SLC, reason="qiskit_addon_slc not installed")
     def test_get_bounds_input_reuses_saved_boxed_circuit(self):
         """Calling the function twice with the same circuit object reuses the saved boxed circuit."""
         pec = PEC()
@@ -1215,7 +1411,79 @@ class TestPECSlc(unittest.TestCase):
         self.assertIs(boxed_again, boxed)
         self.assertGreater(len(noise_model_paulis), 0)
 
-    @pytest.mark.skipif(not HAS_SLC, reason="qiskit_addon_slc not installed")
+    def test_get_bounds_input_reuses_saved_boxed_circuit_with_matching_observables(self):
+        """The saved boxed circuit is reused only if its measured qubits match the observables."""
+        qc = QuantumCircuit(4)
+        qc.h(0)
+        qc.cx(0, 1)
+        trimmed_obs = SparsePauliOp("IIZZ")
+        other_obs = SparsePauliOp("ZIII")
+
+        with self.subTest("same observables"):
+            pec = PEC()
+            boxed, _ = pec.generate_slc_bounds_computation_input(qc, observables=[trimmed_obs])
+            self.assertEqual(pec.meas_qubits, [0, 1])
+            boxed_again, _ = pec.generate_slc_bounds_computation_input(
+                qc, observables=[trimmed_obs]
+            )
+            self.assertIs(boxed_again, boxed)
+
+        with self.subTest("observables with another support"):
+            pec = PEC()
+            boxed, _ = pec.generate_slc_bounds_computation_input(qc, observables=[trimmed_obs])
+            boxed_again, _ = pec.generate_slc_bounds_computation_input(qc, observables=[other_obs])
+            self.assertIsNot(boxed_again, boxed)
+            self.assertEqual(pec.meas_qubits, [0, 1, 3])
+
+        with self.subTest("trimmed saved circuit, no observables"):
+            pec = PEC()
+            boxed, _ = pec.generate_slc_bounds_computation_input(qc, observables=[trimmed_obs])
+            boxed_again, _ = pec.generate_slc_bounds_computation_input(qc)
+            self.assertIsNot(boxed_again, boxed)
+            self.assertIsNone(pec.meas_qubits)
+
+        with self.subTest("full saved circuit, with observables"):
+            pec = PEC()
+            boxed, _ = pec.generate_slc_bounds_computation_input(qc)
+            boxed_again, _ = pec.generate_slc_bounds_computation_input(
+                qc, observables=[trimmed_obs]
+            )
+            self.assertIsNot(boxed_again, boxed)
+            self.assertEqual(pec.meas_qubits, [0, 1])
+
+    def test_get_bounds_input_with_observables_matches_prepare_trim_measurements(self):
+        """With ``observables``, the bounds are keyed by the refs of the layers ``prepare`` finds."""
+        qc = QuantumCircuit(4)
+        qc.h(0)
+        qc.cx(0, 1)
+        obs = SparsePauliOp("IIZZ")
+        options = {"inject_noise_strategy": "individual_modification"}
+
+        _, noise_model_paulis = PEC().generate_slc_bounds_computation_input(
+            qc, custom_boxing_options=options, observables=[obs]
+        )
+        _, untrimmed_noise_model_paulis = PEC().generate_slc_bounds_computation_input(
+            qc, custom_boxing_options=options
+        )
+        pec = PEC()
+        pec.generate_slc_bounds_computation_input(
+            qc, custom_boxing_options=options, observables=[obs]
+        )
+        trimmed_refs = {
+            get_annotation(layer.operation, InjectNoise).ref
+            for layer in pec.find_unique_layers(qc, options, box_types="gates", observables=[obs])
+        }
+
+        self.assertEqual(set(noise_model_paulis), trimmed_refs)
+        self.assertNotEqual(set(noise_model_paulis), set(untrimmed_noise_model_paulis))
+
+    def test_get_bounds_input_empty_measured_set_raises(self):
+        """No active qubit and only identity observables cannot be trimmed."""
+        with self.assertRaisesRegex(ValueError, "no qubit is active or observed"):
+            PEC().generate_slc_bounds_computation_input(
+                QuantumCircuit(2), observables=[SparsePauliOp("II")]
+            )
+
     def test_compute_bounds_raises_on_parametric_circuit(self):
         """A circuit with unbound parameters must raise ``ValueError``."""
         qc = QuantumCircuit(1)
@@ -1223,15 +1491,8 @@ class TestPECSlc(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "unbounded parameters"):
             PEC().generate_slc_bounds_computation_input(qc)
 
-    @pytest.mark.skipif(not HAS_SLC, reason="qiskit_addon_slc not installed")
     def test_generate_slc_bounds_computation_input_work_with_compute_bounds(self):
         """generate_slc_bounds_computation_input results enable computing bounds."""
-        from qiskit_addon_slc.bounds import (
-            compute_backward_bounds,
-            compute_forward_bounds,
-            tighten_with_speed_limit,
-        )
-
         pec = PEC()
         qc = _simple_circuit()
         obs = SparsePauliOp("ZZ")
@@ -1293,11 +1554,8 @@ class TestPECSlc(unittest.TestCase):
         np.testing.assert_allclose(forward["m0"].rates, expected_fwd_rates)
         np.testing.assert_allclose(backward["m0"].rates, expected_bwd_rates)
 
-    @pytest.mark.skipif(not HAS_SLC, reason="qiskit_addon_slc not installed")
     def test_compute_bounds_with_coupling_map(self):
         """Bounds can be computed with an explicit coupling map."""
-        from qiskit_addon_slc.bounds import compute_backward_bounds, compute_forward_bounds
-
         pec = PEC()
         qc = _simple_circuit()
         obs = SparsePauliOp("ZZ")
@@ -1347,7 +1605,6 @@ class TestPECSlc(unittest.TestCase):
         np.testing.assert_allclose(forward[key].rates, expected_fwd_rates)
         np.testing.assert_allclose(backward[key].rates, expected_bwd_rates)
 
-    @pytest.mark.skipif(not HAS_SLC, reason="qiskit_addon_slc not installed")
     def test_compute_bounds_does_not_modify_custom_boxing_options(self):
         """The user supplied ``custom_boxing_options`` must be copied, not modified."""
         options = {"enable_measures": True}
@@ -1356,7 +1613,6 @@ class TestPECSlc(unittest.TestCase):
         )
         self.assertEqual(options, {"enable_measures": True})
 
-    @pytest.mark.skipif(not HAS_SLC, reason="qiskit_addon_slc not installed")
     def test_get_bounds_input_sets_default_inject_noise_strategy(self):
         """An unspecified ``inject_noise_strategy`` must default to ``individual_modification``."""
         pec = PEC()
@@ -1367,7 +1623,6 @@ class TestPECSlc(unittest.TestCase):
         )
         self.assertNotIn("inject_noise_strategy", options)
 
-    @pytest.mark.skipif(not HAS_SLC, reason="qiskit_addon_slc not installed")
     def test_get_bounds_input_raises_on_wrong_inject_noise_strategy(self):
         """Any ``inject_noise_strategy`` other than ``individual_modification`` must raise."""
         with self.assertRaisesRegex(ValueError, "individual_modification"):
@@ -1524,17 +1779,8 @@ class TestPECSlc(unittest.TestCase):
                 noise_gain=0.5,
             )
 
-    @pytest.mark.skipif(not HAS_SLC, reason="qiskit_addon_slc not installed")
     def test_prepare_with_slc_local_scales_uses_reduced_gamma(self):
         """The reduced gamma from set_slc_local_scales must be used by prepare."""
-        from qiskit_addon_slc.bounds import (
-            compute_backward_bounds,
-            compute_forward_bounds,
-            compute_local_scales,
-            merge_bounds,
-            tighten_with_speed_limit,
-        )
-
         pec = PEC()
         qc = _simple_circuit()
         obs = SparsePauliOp("ZZ")

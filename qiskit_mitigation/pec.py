@@ -16,7 +16,7 @@ from __future__ import annotations
 
 import copy
 import sys
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from typing import Any, Literal
 
 import numpy as np
@@ -32,7 +32,6 @@ from qiskit.quantum_info import (
     SparsePauliOp,
 )
 from qiskit.transpiler import CouplingMap
-from qiskit.utils import LazyImportTester
 from samplomatic import InjectNoise, build
 from samplomatic.quantum_program import (
     QuantumProgram,
@@ -43,21 +42,19 @@ from samplomatic.quantum_program import (
 from samplomatic.utils import get_annotation
 
 from qiskit_mitigation.mitigation_task import MitigationTask
+from qiskit_mitigation.slc.utils import generate_noise_model_paulis
 from qiskit_mitigation.trex import TREX
 from qiskit_mitigation.utils.expectation_values import (
     _compute_single_term_exp_val_with_twirl_variance,
     executor_expectation_values,
 )
-from qiskit_mitigation.utils.meas_qubits import _expand_meas_data_and_apply_flips
+from qiskit_mitigation.utils.meas_qubits import (
+    _expand_meas_data_and_apply_flips,
+    derive_meas_qubits,
+)
 from qiskit_mitigation.utils.measurement_bases import (
     _convert_pauli_basis,
     _identify_measure_basis,
-)
-
-HAS_SLC = LazyImportTester(
-    {"qiskit_addon_slc"},
-    name="qiskit-addon-slc",
-    install="pip install qiskit-addon-slc",
 )
 
 
@@ -114,7 +111,7 @@ class PEC(MitigationTask):
     def _box_circuit(
         cls,
         circuit: QuantumCircuit,
-        boxing_options: dict | None,
+        boxing_options: dict | Callable[[QuantumCircuit], QuantumCircuit] | None,
         meas_qubits: Sequence[int] | None = None,
     ) -> QuantumCircuit:
         """Group the operations in the given ``circuit`` into boxes.
@@ -128,6 +125,8 @@ class PEC(MitigationTask):
         Args:
             circuit: The circuit to group into boxes.
             boxing_options: Dictionary of boxing options. If ``None``, default boxing options are used.
+                If a callable is given, it is called on the circuit and must return the boxed
+                circuit, and the PEC options are not enforced.
             meas_qubits: Circuit qubit indices to measure. If ``None``, all qubits are measured.
 
         Returns:
@@ -139,9 +138,10 @@ class PEC(MitigationTask):
                 ``boxing_options["enable_gates"]`` is False,
                 ``boxing_options["inject_noise_targets"]`` not in ["gates", "all"],
                 ``boxing_options["inject_noise_strategy"]``is "no_modification".
-            ValueError: If the boxing pass manager fails to run.
-        `
+            ValueError: If the boxing function fails to run.
         """
+        if boxing_options is not None and not isinstance(boxing_options, dict):
+            return super()._box_circuit(circuit, boxing_options, meas_qubits)
         if boxing_options is None:
             boxing_options = {}
         # Force PEC related options
@@ -170,13 +170,14 @@ class PEC(MitigationTask):
         circuit: QuantumCircuit,
         observables: ObservablesArray | Sequence[SparsePauliOp],
         parameters: np.ndarray | BindingsArray | None,
-        custom_boxing_options: dict | None = None,
+        custom_boxing_options: dict | Callable[[QuantumCircuit], QuantumCircuit] | None = None,
         shots_per_randomization: int = 64,
         num_randomizations: int = 128,
         broadcast_obs_and_params: bool = False,
         trex: TREX | None = None,
         quantum_program: QuantumProgram | None = None,
         trim_measurements: bool = False,
+        post_boxing_logic: Callable[[QuantumCircuit], QuantumCircuit] | None = None,
         *,
         noise_maps: dict[str, PauliLindbladMap] | None = None,
         scale_randomizations_by_gamma: bool = True,
@@ -196,12 +197,28 @@ class PEC(MitigationTask):
         of the observables. Otherwise, every parameter will be executed for each observable (outer
         product of the parameters and observables). Note that the post-processing of an outer
         product is usually faster.
+        If a ``post_boxing_logic`` is provided, it is called on the template circuit after boxing and
+        building the template circuit, and the circuit it returns is used as the template in the
+        created program item.
 
         Args:
             circuit: The quantum circuit.
             observables: The observables to calculate their expectation values.
             parameters: The parameters of a parametric circuit.
             custom_boxing_options: The custom boxing options that will be used by :meth:`~samplomatic.transpiler.generate_boxing_pass_manager` function.
+                Alternatively, a callable that receives a :class:`~qiskit.circuit.QuantumCircuit` and
+                returns a :class:`~qiskit.circuit.QuantumCircuit` can be given, for example
+                ``pass_manager.run`` of a :class:`~qiskit.transpiler.PassManager`. In this case, it
+                replaces the boxing that is done with
+                :meth:`~samplomatic.transpiler.generate_boxing_pass_manager`, and the PEC boxing options
+                are not enforced. The returned circuit must be a **boxed circuit**: its operations must be
+                grouped into annotated boxes, as :meth:`~samplomatic.transpiler.generate_boxing_pass_manager`
+                does.
+
+                .. warning::
+                    Use with caution. The annotations of the boxes define important details of the way
+                    the final executed circuit is created, so the boxes produced by a custom boxing
+                    function must be consistent with the mitigation method and the rest of the workflow.
             shots_per_randomization: The number of shots per randomization.
             num_randomizations: The number of randomizations.
             broadcast_obs_and_params: Whether to broadcast observables and parameters.
@@ -217,6 +234,10 @@ class PEC(MitigationTask):
                     (:func:`~qiskit_mitigation.find_combined_unique_layers` or
                     :meth:`~qiskit_mitigation.MitigationTask.find_unique_layers`) if and only if
                     ``trim_measurements=True`` is passed to ``prepare``, and pass the same observables.
+            post_boxing_logic: A callable that receives the template circuit created for the
+                quantum program and returns a new circuit, for example ``pass_manager.run``. Note
+                that it is called on the circuit **after** boxing and building the template
+                circuit. If ``None``, the template circuit is not changed.
             noise_maps: A mapping between layer ref to a noise model to use for PEC mitigation
                 method. The dict might contain layers not present in the given circuit, but must contain all
                 the mitigated layers. Assumes that the unique layers used for noise learning were extracted
@@ -230,7 +251,7 @@ class PEC(MitigationTask):
                 A value greater than one corresponds to amplifying the learned noise.
                 A value of "slc_local_scales" corresponds to partially removing the learned noise of each box according to the
                 local scales learned using shaded light-cones (slc). In order to compute those local scales, first use
-                :meth:`generate_slc_bounds_computation_input` and the ``qiskit-addon-slc`` bounds functions, and then use :meth:`set_slc_local_scales` (see its documentation).
+                :meth:`generate_slc_bounds_computation_input` and the :mod:`qiskit_mitigation.slc.bounds` functions, and then use :meth:`set_slc_local_scales` (see its documentation).
                 If ``"auto"``, the value in the range ``[0, 1]`` will be chosen automatically by the formula ``1 - log(max_overhead) / log(gamma^2)``.
             max_sampling_overhead: If scale_randomizations_by_gamma is True, limit the multiplicative ratio of the number of randomizations.
 
@@ -273,6 +294,8 @@ class PEC(MitigationTask):
         self.boxed_circuit = boxed_circuit
         # Build the template and the samplex
         template, samplex = build(boxed_circuit)
+        if post_boxing_logic is not None:
+            template = self._run_post_boxing_logic(template, post_boxing_logic)
 
         # Prepare samplex_arguments
         samplex_arguments, shape = self._create_samplex_arguments(samplex, boxed_circuit)
@@ -319,6 +342,9 @@ class PEC(MitigationTask):
 
         # Create a noise model map containing only the layers relevant for the given circuit
         specs = samplex.inputs().get_specs("pauli_lindblad_maps")
+        noise_scales_refs = {
+            spec.name.split(".")[-1] for spec in samplex.inputs().get_specs("noise_scales")
+        }
         circuit_noise_model = {}
         for spec in specs:
             ref = spec.name.split(".")[-1]
@@ -331,11 +357,9 @@ class PEC(MitigationTask):
                     "``observables`` passed to the layer finder if and only if "
                     "``trim_measurements=True`` is passed to ``prepare``."
                 ) from ex
-            # noise_scales and pauli_lindblad_maps should have the same refs
-            if (
-                self.custom_boxing_options.get("inject_noise_strategy", None)
-                != "individual_modification"
-            ):
+            # The samplex requests ``noise_scales`` for these refs only if its boxes were
+            # annotated with a uniform noise modification.
+            if ref in noise_scales_refs:
                 samplex_arguments[f"noise_scales.{ref}"] = noise_scale
         samplex_arguments["pauli_lindblad_maps"] = circuit_noise_model
 
@@ -425,6 +449,7 @@ class PEC(MitigationTask):
         self,
         results: QuantumProgramItemResult | QuantumProgramResult,
         measure_noise_data: PauliLindbladMap | np.ndarray | None = None,
+        postselect_mask_function: Callable[[QuantumProgramItemResult], np.ndarray] | None = None,
     ) -> PubResult:
         """Process expectation values for a single pec mitigated item result.
 
@@ -433,6 +458,8 @@ class PEC(MitigationTask):
                 If TREX calibration task is added to the quantum program, its results will be used to compute the measure noise data if the entire results object is provided.
             measure_noise_data: The learned measurement noise data to use for TREX mitigation.
                 If `None` and a calibration task is present the quantum program, the measure noise will be computed from the calibration task results if the entire results object is provided.
+            postselect_mask_function: A function that computes a postselection mask from the item result,
+                used to filter shots from the result. For example, :meth:`.PostSelector.compute_mask`.
 
         Returns:
             A PubResult which contains ``evs`` and ``std`` as fields in its data, where ``evs`` are expectation values,
@@ -464,22 +491,36 @@ class PEC(MitigationTask):
             measure_noise_data=measure_noise_data,
             meas_qubits=self.meas_qubits,
             circuit_num_qubits=self.circuit_num_qubits,
+            postselect_mask_function=postselect_mask_function,
         )
 
     def _validate_slc_settings(
         self,
         noise_gain: float | Literal["auto", "slc_local_scales"],
-        custom_boxing_options: dict | None,
-    ) -> dict | None:
+        custom_boxing_options: dict | Callable[[QuantumCircuit], QuantumCircuit] | None,
+    ) -> dict | Callable[[QuantumCircuit], QuantumCircuit] | None:
         """Validates SLC settings for a pec mitigation task.
 
         Args:
             noise_gain: The fraction of noise to keep after the mitigation. A value of ``slc_local_scales`` determines that SLC is used.
             custom_boxing_options: The custom boxing options that will be used by :meth:`~samplomatic.transpiler.generate_boxing_pass_manager` function.
+                A callable cannot be checked for the SLC settings, so it is
+                only allowed when ``noise_gain`` is not ``slc_local_scales``.
 
         Returns:
-            Edited boxing options dictionary with the required SLC settings.
+            Edited boxing options dictionary with the required SLC settings, or the given custom boxing function.
+
+        Raises:
+            ValueError: If ``noise_gain`` is ``slc_local_scales`` and ``custom_boxing_options`` is a
+                callable.
         """
+        if custom_boxing_options is not None and not isinstance(custom_boxing_options, dict):
+            if noise_gain == "slc_local_scales":
+                raise ValueError(
+                    "custom_boxing_options cannot be a callable if noise_gain is set to 'slc_local_scales', "
+                    "since the SLC inject_noise_strategy must be set in the boxing options."
+                )
+            return custom_boxing_options
         strategy = (custom_boxing_options or {}).get("inject_noise_strategy", None)
         if strategy == "individual_modification" and noise_gain != "slc_local_scales":
             raise ValueError(
@@ -532,31 +573,29 @@ class PEC(MitigationTask):
         """
         return self._slc_bias
 
-    @HAS_SLC.require_in_call
     def generate_slc_bounds_computation_input(
         self,
         circuit: QuantumCircuit,
         coupling_map: CouplingMap | None = None,
         custom_boxing_options: dict | None = None,
+        observables: ObservablesArray | Sequence[SparsePauliOp] | None = None,
     ) -> tuple[QuantumCircuit, dict[str, QubitSparsePauliList]]:
         """Prepare the inputs required for computing the shaded light-cone (SLC) bounds of a circuit.
 
         The circuit is boxed, and the Pauli error terms of each noisy layer are generated using
-        :func:`qiskit_addon_slc.utils.generate_noise_model_paulis`.
+        :func:`qiskit_mitigation.slc.utils.generate_noise_model_paulis`.
         The circuit, boxed circuit and the boxing options are saved in the class instance.
         If the instance already holds a boxed circuit of the given ``circuit`` (for example, from a previous call to this function or
-        to ``prepare``), and ``custom_boxing_options`` is ``None`` or equal to the saved boxing options, the saved boxed circuit is reused instead of
+        to ``prepare``), ``custom_boxing_options`` is ``None`` or equal to the saved boxing options, and the saved boxed circuit
+        measures the qubits that are requested by ``observables``, the saved boxed circuit is reused instead of
         boxing the circuit again.
 
         .. important::
             The bounds are keyed by the ``modifier_ref`` of each noisy box, so
             ``custom_boxing_options["inject_noise_strategy"]`` must be ``"individual_modification"``
-            (see :func:`qiskit_addon_slc.bounds.compute_forward_bounds`).
+            (see :func:`qiskit_mitigation.slc.bounds.compute_forward_bounds`).
             If it is not specified, it is set to ``"individual_modification"``. If ``custom_boxing_options`` is ``None``
             and the saved boxing options are used, the same rule applies to them.
-
-        .. note::
-            This function uses the optional dependency of ``qiskit-addon-slc`` package.
 
         Args:
             circuit: The target circuit to compute bounds for.
@@ -565,27 +604,44 @@ class PEC(MitigationTask):
             custom_boxing_options: The custom boxing options that will be used by :meth:`~samplomatic.transpiler.generate_boxing_pass_manager` function.
                 If ``None`` and ``circuit`` is the same object as the circuit saved in the class instance (e.g. from a previous call to ``prepare``),
                 the ``custom_boxing_options`` saved in the instance are used.
+            observables: If given, the measurements of the circuit are trimmed to the qubits that are
+                active in the circuit or in the support of the observables, exactly as when ``prepare`` is called
+                with ``trim_measurements=True`` and the same observables. If ``None`` (default), all the qubits
+                are measured.
+
+                .. warning::
+                    Pass ``observables`` if and only if ``trim_measurements=True`` is passed to
+                    ``prepare``, together with the same observables. The measured qubits change
+                    the boxing, so the refs of the noise models of the returned boxed circuit differ from those of
+                    a circuit boxed with a different choice. The bounds then do not match the learned noise
+                    that ``prepare`` looks for.
 
         Returns:
             * The boxed circuit.
             * A dict mapping the ref of each noise model to the Pauli error terms to consider.
-              Can be given as the ``noise_model_paulis`` input of the ``qiskit-addon-slc`` bounds functions.
+              Can be given as the ``noise_model_paulis`` input of the SLC bounds functions.
 
         Raises:
-            MissingOptionalLibraryError: if ``qiskit-addon-slc`` package is not installed.
             ValueError: If the circuit has unbounded parameters.
             ValueError: If ``custom_boxing_options["inject_noise_strategy"]`` is specified and is not ``"individual_modification"``.
+            ValueError: If ``custom_boxing_options`` is a callable, since the
+                SLC bounds require the ``inject_noise_strategy`` boxing option.
+            ValueError: If ``observables`` is given and no qubit is active or observed.
         """
-        from qiskit_addon_slc.utils import generate_noise_model_paulis
-
         if circuit.parameters:
             raise ValueError("Can't compute bounds on a circuit with unbounded parameters.")
 
-        if custom_boxing_options is None and circuit is self.circuit:
-            custom_boxing_options = self.custom_boxing_options
-        custom_boxing_options = (
-            {} if custom_boxing_options is None else copy.deepcopy(custom_boxing_options)
+        resolved_options: dict | Callable[[QuantumCircuit], QuantumCircuit] | None = (
+            custom_boxing_options
         )
+        if resolved_options is None and circuit is self.circuit:
+            resolved_options = self.custom_boxing_options
+        if resolved_options is not None and not isinstance(resolved_options, dict):
+            raise ValueError(
+                "custom_boxing_options cannot be a callable when computing SLC bounds, "
+                "since the SLC bounds require the ``inject_noise_strategy`` boxing option."
+            )
+        custom_boxing_options = {} if resolved_options is None else copy.deepcopy(resolved_options)
         if custom_boxing_options.get("inject_noise_strategy", None) is None:
             custom_boxing_options["inject_noise_strategy"] = "individual_modification"
         elif custom_boxing_options["inject_noise_strategy"] != "individual_modification":
@@ -593,18 +649,24 @@ class PEC(MitigationTask):
                 'custom_boxing_options["inject_noise_strategy"] must be ``individual_modification`` in order to compute slc bounds.'
             )
 
-        boxed_circuit = self._get_saved_boxed_circuit(circuit, custom_boxing_options)
+        boxed_circuit = self._get_saved_boxed_circuit(circuit, custom_boxing_options, observables)
         if boxed_circuit is None:
-            self.circuit = circuit
-            self.meas_qubits = None
-            self.custom_boxing_options = custom_boxing_options
-            boxed_circuit = self._box_circuit(
-                circuit.remove_final_measurements(inplace=False), custom_boxing_options
+            prepared_circuit = circuit.remove_final_measurements(inplace=False)
+            meas_qubits = (
+                None
+                if observables is None
+                else derive_meas_qubits(prepared_circuit, observables, custom_boxing_options)
             )
+            boxed_circuit = self._box_circuit(prepared_circuit, custom_boxing_options, meas_qubits)
+            self.circuit = circuit
+            self.meas_qubits = meas_qubits
+            self.custom_boxing_options = custom_boxing_options
             self.boxed_circuit = boxed_circuit
         pec_layers = [
             layer
-            for layer in self.find_unique_layers(circuit, custom_boxing_options)
+            for layer in self.find_unique_layers(
+                circuit, custom_boxing_options, observables=observables
+            )
             if get_annotation(layer.operation, InjectNoise)
         ]
 
@@ -623,12 +685,12 @@ class PEC(MitigationTask):
         when ``noise_gain="slc_local_scales"`` is passed to :meth:`prepare`.
 
         The parameters ``local_scales``, ``reduced_gamma``, and ``reduced_bias`` can be computed using the
-        ``qiskit-addon-slc`` package. See the `package guide <https://quantum.cloud.ibm.com/docs/addons/qiskit-addon-slc/guides/quickstart>`_ for more information.
+        :mod:`qiskit_mitigation.slc` module. See the package guides for more information.
         A summary of the computation flow is shown below.
 
         1. Call :meth:`generate_slc_bounds_computation_input` with the target circuit to obtain
            the boxed circuit and ``noise_model_paulis``.
-        2. Compute the bounds to pass to :func:`qiskit_addon_slc.bounds.compute_local_scales`.
+        2. Compute the bounds to pass to :func:`qiskit_mitigation.slc.bounds.compute_local_scales`.
            At least one direction is required. Examples:
 
            - **Forward only** (optionally tightened)::
@@ -640,7 +702,7 @@ class PEC(MitigationTask):
 
                bounds = compute_backward_bounds(boxed_circuit, noise_model_paulis)
 
-           - **Both directions merged** (use :func:`qiskit_addon_slc.bounds.merge_bounds`)::
+           - **Both directions merged** (use :func:`qiskit_mitigation.slc.bounds.merge_bounds`)::
 
                bounds = merge_bounds(
                    boxed_circuit,
@@ -652,7 +714,7 @@ class PEC(MitigationTask):
                    noise_maps,
                )
 
-        3. Call :func:`qiskit_addon_slc.bounds.compute_local_scales` with either a
+        3. Call :func:`qiskit_mitigation.slc.bounds.compute_local_scales` with either a
            ``sampling_cost_budget`` (upper bound on gamma^2) or a ``bias_tolerance`` (upper bound
            on the remaining bias) to obtain ``local_scales``, ``sampling_cost``, and
            ``reduced_bias``. Pass ``sqrt(sampling_cost)`` as ``reduced_gamma``::
@@ -717,6 +779,7 @@ class PEC(MitigationTask):
         pec_gamma: float,
         pec_signs: np.ndarray,
         trex_scale_factors: dict[str, float] | None = None,
+        postselect_mask: np.ndarray | None = None,
     ) -> tuple[
         np.typing.NDArray[np.float64], np.typing.NDArray[np.float64], np.typing.NDArray[np.float64]
     ]:
@@ -734,6 +797,7 @@ class PEC(MitigationTask):
             pec_signs: A boolean array indicating for each randomization, for each noise term whether
                 it was injected in this randomizationsigns for PEC mitigation.
             trex_scale_factors: A dictionary mapping each observable term to its scale factor for TREX mitigation.
+            postselect_mask: A boolean mask indicating which shots to keep or discard.
 
         Returns:
             A tuple ``(exp_vals, stds, ensemble_stds)``, where ``exp_vals`` are expectation values,
@@ -805,9 +869,10 @@ class PEC(MitigationTask):
                 # Get measurement data for this configuration
                 # Shape: (num_randomizations, shots, num_qubits)
                 datum = data[:, config_idx, :, :]
+                mask = postselect_mask[:, config_idx, :] if postselect_mask is not None else None
                 term_exp_val, term_ensemble_variance, term_twirl_variance = (
                     _compute_single_term_exp_val_with_twirl_variance(
-                        observable_term, datum, pec_signs_datum
+                        observable_term, datum, pec_signs_datum, postselect_mask=mask
                     )
                 )
 
@@ -816,13 +881,22 @@ class PEC(MitigationTask):
                     trex_scale_factors[observable_term] if trex_scale_factors is not None else 1
                 )
 
+                term_shots = np.sum(mask) if mask is not None else total_shots
+
                 # Accumulate with coefficient
                 exp_val += coeff * term_exp_val * term_scale_factor
-                ensemble_variance += (coeff**2) * term_ensemble_variance * term_scale_factor**2
+                term_ensemble_var = (
+                    (coeff**2)
+                    * (term_ensemble_variance * pec_gamma**2 / term_shots)
+                    * (term_scale_factor**2)
+                    if term_shots > 0
+                    else np.nan
+                )
+                ensemble_variance += term_ensemble_var
                 twirl_variance += (coeff**2) * term_twirl_variance * term_scale_factor**2
 
             exp_vals[bcast_index] = exp_val * pec_gamma
-            ensemble_stds[bcast_index] = np.sqrt(ensemble_variance * pec_gamma**2 / total_shots)
+            ensemble_stds[bcast_index] = np.sqrt(ensemble_variance)
             if num_randomizations == 1:
                 stds[bcast_index] = ensemble_stds[bcast_index]
             else:
@@ -840,7 +914,7 @@ class PEC(MitigationTask):
             passthrough: Passthrough_data dictionary loaded from a quantum program execution result.
             trex: A TREX instance containing a calibration circuit results executed in the same quantum program.
                 Should remain ``None`` in case TREX mitigation was not used or a TREX calibration was not executed as
-                part of thq same quantum program.
+                part of the same quantum program.
 
         Returns:
             A PEC instance.
@@ -895,6 +969,7 @@ class PEC(MitigationTask):
         measure_noise_data: PauliLindbladMap | np.ndarray | None = None,
         meas_qubits: list[int] | None = None,
         circuit_num_qubits: int | None = None,
+        postselect_mask_function: Callable[[QuantumProgramItemResult], np.ndarray] | None = None,
     ) -> PubResult:
         """Process expectation values for a single pec mitigated item result.
 
@@ -917,6 +992,8 @@ class PEC(MitigationTask):
             circuit_num_qubits: The total number of qubits in the circuit. Used together with
                 ``meas_qubits`` to expand the data back to the full width. Must be given together
                 with ``meas_qubits``.
+            postselect_mask_function: A function that computes a postselection mask from the item result,
+                used to filter shots from the result. For example, :meth:`.PostSelector.compute_mask`.
 
         Returns:
             A PubResult which contains ``evs`` and ``std`` as fields in its data, where ``evs`` are expectation values,
@@ -942,6 +1019,10 @@ class PEC(MitigationTask):
         # indices without any remapping.
         data = _expand_meas_data_and_apply_flips(
             data, item_result.get("measurement_flips._meas", None), meas_qubits, circuit_num_qubits
+        )
+
+        postselect_mask = (
+            postselect_mask_function(item_result) if postselect_mask_function is not None else None
         )
 
         # extract pec_old signs if present
@@ -984,6 +1065,7 @@ class PEC(MitigationTask):
                 gamma,
                 pec_signs,
                 trex_scale_factors,
+                postselect_mask=postselect_mask,
             )
             data_bin = DataBin(
                 evs=exp_vals, stds=ensemble_stds, twirl_stds=twirl_stds, shape=exp_vals.shape
@@ -1015,9 +1097,11 @@ class PEC(MitigationTask):
             pauli_signs=pec_signs,
             gamma_factor=gamma,
             rescale_factors=trex_scale_factors,
+            postselect_mask=postselect_mask,
         )
 
-        exp_vals, ensemble_stds = (np.array(x) for x in zip(*exp_val_and_std, strict=True))
+        exp_vals, ensemble_variances = (np.array(x) for x in zip(*exp_val_and_std, strict=True))
+        ensemble_stds = np.sqrt(ensemble_variances)
         data_bin = DataBin(evs=exp_vals, stds=ensemble_stds, shape=exp_vals.shape)
         return PubResult(data=data_bin)
 

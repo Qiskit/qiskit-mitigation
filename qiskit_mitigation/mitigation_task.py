@@ -17,7 +17,7 @@ from __future__ import annotations
 import copy
 import warnings
 from collections import defaultdict
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from functools import lru_cache
 from typing import Any, Literal, cast
 
@@ -41,6 +41,7 @@ from samplomatic.transpiler import generate_boxing_pass_manager
 from samplomatic.utils import find_unique_box_instructions, get_annotation, undress_box
 
 from qiskit_mitigation.trex import TREX
+from qiskit_mitigation.utils.custom_boxing import _run_custom_boxing
 from qiskit_mitigation.utils.expectation_values import (
     _compute_single_term_exp_val_with_twirl_variance,
     executor_expectation_values,
@@ -112,17 +113,25 @@ class MitigationTask:
         self.meas_bases: list[Pauli] | None = None
         self.meas_qubits: list[int] | None = None
         self.circuit_num_qubits: int | None = None
-        self.custom_boxing_options: dict = None
+        self.custom_boxing_options: dict | Callable[[QuantumCircuit], QuantumCircuit] = None
         self.shots_per_randomization: int = None
         self.num_randomizations: int = None
         self.trex: TREX | None = None
-        self._program_item_index = None
+        self._program_item_index: int | None = None
+
+    @property
+    def program_item_index(self) -> int | None:
+        """The index of this task's first item in the quantum program.
+
+        ``None`` if the task has not been added to a quantum program yet.
+        """
+        return self._program_item_index
 
     @classmethod
     def _box_circuit(
         cls,
         circuit: QuantumCircuit,
-        boxing_options: dict | None,
+        boxing_options: dict | Callable[[QuantumCircuit], QuantumCircuit] | None,
         meas_qubits: Sequence[int] | None = None,
     ) -> QuantumCircuit:
         """Group the operations in the given ``circuit`` into boxes.
@@ -136,7 +145,8 @@ class MitigationTask:
         Args:
             circuit: The circuit to group into boxes.
             boxing_options: Dictionary of :meth:`~samplomatic.transpiler.generate_boxing_pass_manager` options.
-                If ``None``, default boxing options are used.
+                If ``None``, default boxing options are used. If a callable is given, it is called
+                on the circuit and must return the boxed circuit, and the boxing options are not used.
             meas_qubits: Circuit qubit indices to measure. Only these qubits get a classical bit in
                 the ``_meas`` register. The caller is responsible for the set being sufficient (see
                 :func:`~qiskit_mitigation.utils.meas_qubits.derive_meas_qubits`). If ``None``, all
@@ -147,21 +157,32 @@ class MitigationTask:
 
         Raises:
             ValueError: If ``boxing_options["enable_measures"]`` is False.
-            ValueError: If the boxing pass manager fails to run.
+            ValueError: If the boxing function fails to run.
+            TypeError: If ``boxing_options`` is not a dict, ``None`` or a callable, or the callable
+                does not return a :class:`~qiskit.circuit.QuantumCircuit`.
         """
-        if boxing_options is None:
-            boxing_options = {}
-        edited_boxing_options = boxing_options.copy()
-        if "enable_measures" not in edited_boxing_options:
-            edited_boxing_options["enable_measures"] = True
-            edited_boxing_options["measure_annotations"] = "change_basis"
-        elif not edited_boxing_options["enable_measures"]:
-            raise ValueError('boxing_options["enable_measures"] may not be False.')
-        if (
-            "measure_annotations" in edited_boxing_options
-            and edited_boxing_options["measure_annotations"] == "twirl"
-        ):
-            edited_boxing_options["measure_annotations"] = "all"
+        if boxing_options is not None and not isinstance(boxing_options, dict):
+            boxing_logic = boxing_options
+        else:
+            if boxing_options is None:
+                boxing_options = {}
+            edited_boxing_options = boxing_options.copy()
+            if "enable_measures" not in edited_boxing_options:
+                edited_boxing_options["enable_measures"] = True
+                edited_boxing_options["measure_annotations"] = "change_basis"
+            elif not edited_boxing_options["enable_measures"]:
+                raise ValueError('boxing_options["enable_measures"] may not be False.')
+            if (
+                "measure_annotations" in edited_boxing_options
+                and edited_boxing_options["measure_annotations"] == "twirl"
+            ):
+                edited_boxing_options["measure_annotations"] = "all"
+            try:
+                boxing_logic = generate_boxing_pass_manager(**edited_boxing_options).run
+            except Exception as ex:
+                raise ValueError(
+                    f"Failed to generate boxing pass manager with the following error, {ex}"
+                ) from ex
 
         # Determine which qubits to measure
         if meas_qubits is None:
@@ -178,14 +199,50 @@ class MitigationTask:
         circuit.barrier()
         circuit.measure(qubits_to_measure, creg)
 
+        if isinstance(boxing_options, dict):
+            return boxing_logic(circuit)
+        return _run_custom_boxing(circuit, boxing_logic)
+
+    @classmethod
+    def _run_post_boxing_logic(
+        cls,
+        circuit: QuantumCircuit,
+        post_boxing_logic: Callable[[QuantumCircuit], QuantumCircuit],
+    ) -> QuantumCircuit:
+        """Validate and run a post-boxing function on a circuit.
+
+        Args:
+            circuit: The quantum circuit to apply the function on.
+            post_boxing_logic: A callable that receives a circuit and returns a circuit.
+
+        Returns:
+            The circuit returned by ``post_boxing_logic``.
+
+        Raises:
+            TypeError: If ``post_boxing_logic`` is not callable, ``circuit`` is not an instance of
+                :class:`~qiskit.circuit.QuantumCircuit`, or ``post_boxing_logic`` does not return
+                a :class:`~qiskit.circuit.QuantumCircuit`.
+            ValueError: If ``post_boxing_logic`` fails to run on the circuit.
+        """
+        if not callable(post_boxing_logic):
+            raise TypeError(
+                f"post_boxing_logic must be a callable, got {type(post_boxing_logic).__name__}."
+            )
+        if not isinstance(circuit, QuantumCircuit):
+            raise TypeError(
+                f"circuit must be an instance of QuantumCircuit, got {type(circuit).__name__}."
+            )
         try:
-            boxing_pm = generate_boxing_pass_manager(**edited_boxing_options)
+            new_circuit = post_boxing_logic(circuit)
         except Exception as ex:
             raise ValueError(
-                f"Failed to generate boxing pass manager with the following error, {ex}"
+                f"Failed to run post_boxing_logic with the following error, {ex}"
             ) from ex
-        boxed_circuit = boxing_pm.run(circuit)
-        return boxed_circuit
+        if not isinstance(new_circuit, QuantumCircuit):
+            raise TypeError(
+                f"post_boxing_logic must return a QuantumCircuit, got {type(new_circuit).__name__}."
+            )
+        return new_circuit
 
     @classmethod
     def _make_samplex_arguments(
@@ -469,7 +526,7 @@ class MitigationTask:
         circuit: QuantumCircuit,
         observables: ObservablesArray | Sequence[SparsePauliOp],
         parameters: np.ndarray | BindingsArray | None,
-        custom_boxing_options: dict | None,
+        custom_boxing_options: dict | Callable[[QuantumCircuit], QuantumCircuit] | None,
         shots_per_randomization: int,
         num_randomizations: int,
         broadcast_obs_and_params: bool,
@@ -529,9 +586,12 @@ class MitigationTask:
                 "shots_per_randomization must be equal to number of shots of the quantum program."
             )
 
-        custom_boxing_options = (
-            {} if custom_boxing_options is None else copy.deepcopy(custom_boxing_options)
-        )
+        # A custom boxing function is kept as given, so that passing the same function again
+        # lets the saved boxed circuit be reused (see ``_get_saved_boxed_circuit``).
+        if custom_boxing_options is None:
+            custom_boxing_options = {}
+        elif isinstance(custom_boxing_options, dict):
+            custom_boxing_options = copy.deepcopy(custom_boxing_options)
         self.custom_boxing_options = custom_boxing_options
         self.num_randomizations = num_randomizations
         self.shots_per_randomization = shots_per_randomization
@@ -554,6 +614,11 @@ class MitigationTask:
     ) -> tuple[QuantumProgramItemResult, PauliLindbladMap | np.ndarray | None]:
         """Extract data from ``results`` and ``measure_noise_data``."""
         if isinstance(results, QuantumProgramResult):
+            if self._program_item_index is None:
+                raise ValueError(
+                    "The program item index of the task is not set. Call ``prepare`` with a "
+                    "quantum program before extracting the task result from a program result."
+                )
             item_result = results[self._program_item_index]
             if self.trex is not None and measure_noise_data is None:
                 if self.trex.has_calibration_result():
@@ -598,25 +663,43 @@ class MitigationTask:
         return False
 
     def _get_saved_boxed_circuit(
-        self, circuit: QuantumCircuit, custom_boxing_options: dict | None
+        self,
+        circuit: QuantumCircuit,
+        custom_boxing_options: dict | Callable[[QuantumCircuit], QuantumCircuit] | None,
+        observables: ObservablesArray | Sequence[SparsePauliOp] | None = None,
     ) -> QuantumCircuit | None:
         """Return the boxed circuit saved in the instance if it can be used instead of boxing ``circuit`` again.
 
-        The saved boxed circuit can be used if it exists, it was created from the given ``circuit`` object
-        with all the qubits measured (no trimmed measurements), and ``custom_boxing_options`` is either
-        ``None`` or equal to the saved boxing options.
+        The saved boxed circuit can be used if it exists, it was created from the given ``circuit`` object,
+        and ``custom_boxing_options`` is either ``None`` or equal to the saved boxing options.
+        In addition, the qubits that the saved boxed circuit measures must match the requested ones.
+        If ``observables`` is ``None``, all the qubits must be measured (no trimmed measurements).
+        Otherwise, the saved measured qubits must be equal to the qubits that are measured when the
+        measurements of ``circuit`` are trimmed with the given ``observables``
+        (see :func:`~qiskit_mitigation.utils.meas_qubits.derive_meas_qubits`).
         Otherwise, ``None`` is returned.
         """
         if (
-            self.boxed_circuit is not None
-            and self.circuit is circuit
-            and self.meas_qubits is None
-            and (
-                custom_boxing_options is None or custom_boxing_options == self.custom_boxing_options
+            self.boxed_circuit is None
+            or self.circuit is not circuit
+            or (
+                custom_boxing_options is not None
+                and custom_boxing_options != self.custom_boxing_options
             )
         ):
-            return self.boxed_circuit
-        return None
+            return None
+        meas_qubits = (
+            None
+            if observables is None
+            else derive_meas_qubits(
+                circuit.remove_final_measurements(inplace=False),
+                observables,
+                self.custom_boxing_options,
+            )
+        )
+        if self.meas_qubits != meas_qubits:
+            return None
+        return self.boxed_circuit
 
     @staticmethod
     def _find_box_type(instruction: BoxOp) -> str:
@@ -650,7 +733,7 @@ class MitigationTask:
     def find_unique_layers(
         self,
         circuit: QuantumCircuit,
-        custom_boxing_options: dict | None = None,
+        custom_boxing_options: dict | Callable[[QuantumCircuit], QuantumCircuit] | None = None,
         box_types: Literal["gates", "measurement", "all"] = "all",
         observables: ObservablesArray | Sequence[SparsePauliOp] | None = None,
         trex: bool | None = None,
@@ -693,9 +776,10 @@ class MitigationTask:
         if observables is None and (trex is None or trex == (self.trex is not None)):
             boxed_circuit = self._get_saved_boxed_circuit(circuit, custom_boxing_options)
         if boxed_circuit is None:
-            custom_boxing_options = (
-                {} if custom_boxing_options is None else copy.deepcopy(custom_boxing_options)
-            )
+            if custom_boxing_options is None:
+                custom_boxing_options = {}
+            elif isinstance(custom_boxing_options, dict):
+                custom_boxing_options = copy.deepcopy(custom_boxing_options)
             if trex or (trex is None and self.trex is not None):
                 custom_boxing_options = TREX._edit_boxing_options(custom_boxing_options)
             prepared_circuit = circuit.remove_final_measurements(inplace=False)
@@ -721,13 +805,14 @@ class MitigationTask:
         circuit: QuantumCircuit,
         observables: ObservablesArray | Sequence[SparsePauliOp],
         parameters: np.ndarray | BindingsArray | None,
-        custom_boxing_options: dict | None = None,
+        custom_boxing_options: dict | Callable[[QuantumCircuit], QuantumCircuit] | None = None,
         shots_per_randomization: int = 64,
         num_randomizations: int = 128,
         broadcast_obs_and_params: bool = False,
         trex: TREX | None = None,
         quantum_program: QuantumProgram | None = None,
         trim_measurements: bool = False,
+        post_boxing_logic: Callable[[QuantumCircuit], QuantumCircuit] | None = None,
     ) -> QuantumProgram:
         """Creates a :class:`~.QuantumProgram` for executing via Executor.
 
@@ -742,12 +827,28 @@ class MitigationTask:
         of the observables. Otherwise, every parameter will be executed for each observable (outer
         product of the parameters and observables). Note that the post-processing of an outer
         product is usually faster.
+        If a ``post_boxing_logic`` is provided, it is called on the template circuit after boxing and
+        building the template circuit, and the circuit it returns is used as the template in the
+        created program item.
 
         Args:
             circuit: The quantum circuit.
             observables: The observables to calculate their expectation values.
             parameters: The parameters of a parametric circuit.
             custom_boxing_options: The custom boxing options that will be used by :meth:`~samplomatic.transpiler.generate_boxing_pass_manager` function.
+                Alternatively, a callable that receives a :class:`~qiskit.circuit.QuantumCircuit` and
+                returns a :class:`~qiskit.circuit.QuantumCircuit` can be given, for example
+                ``pass_manager.run`` of a :class:`~qiskit.transpiler.PassManager`. In this case, it
+                replaces the boxing that is done with
+                :meth:`~samplomatic.transpiler.generate_boxing_pass_manager`, and the boxing options
+                are not used. The returned circuit must be a **boxed circuit**: its operations must be
+                grouped into annotated boxes, as :meth:`~samplomatic.transpiler.generate_boxing_pass_manager`
+                does.
+
+                .. warning::
+                    Use with caution. The annotations of the boxes define important details of the way
+                    the final executed circuit is created, so the boxes produced by a custom boxing
+                    function must be consistent with the mitigation method and the rest of the workflow.
             shots_per_randomization: The number of shots per randomization.
             num_randomizations: The number of randomizations.
             broadcast_obs_and_params: Whether to broadcast observables and parameters.
@@ -767,6 +868,10 @@ class MitigationTask:
                     :meth:`~qiskit_mitigation.MitigationTask.find_unique_layers`: pass
                     ``observables`` to the layer finder if and only if ``trim_measurements=True``
                     is passed to ``prepare``, and pass the same observables.
+            post_boxing_logic: A callable that receives the template circuit created for the
+                quantum program and returns a new circuit, for example ``pass_manager.run``. Note
+                that it is called on the circuit **after** boxing and building the template
+                circuit. If ``None``, the template circuit is not changed.
 
         Returns:
             A :class:`~.QuantumProgram` that can be executed via Executor.
@@ -803,6 +908,8 @@ class MitigationTask:
         self.boxed_circuit = boxed_circuit
         # Build the template and the samplex
         template, samplex = build(boxed_circuit)
+        if post_boxing_logic is not None:
+            template = self._run_post_boxing_logic(template, post_boxing_logic)
 
         # Prepare samplex_arguments
         samplex_arguments, shape = self._create_samplex_arguments(samplex, boxed_circuit)
@@ -863,6 +970,7 @@ class MitigationTask:
         self,
         results: QuantumProgramItemResult | QuantumProgramResult,
         measure_noise_data: PauliLindbladMap | np.ndarray | None = None,
+        postselect_mask_function: Callable[[QuantumProgramItemResult], np.ndarray] | None = None,
     ) -> PubResult:
         """Process expectation values for a single item result.
 
@@ -871,6 +979,8 @@ class MitigationTask:
                 If TREX calibration task is added to the quantum program, its results will be used to compute the measure noise data if the entire results object is provided.
             measure_noise_data: The learned measurement noise data to use for TREX mitigation.
                 If `None` and a calibration task is present the quantum program, the measure noise will be computed from the calibration task results if the entire results object is provided.
+            postselect_mask_function: A function that computes a postselection mask from the item result,
+                used to filter shots from the result. For example, :meth:`.PostSelector.compute_mask`.
 
         Returns:
             A PubResult which contains ``evs`` and ``std`` as fields in its data, where ``evs`` are expectation values,
@@ -901,6 +1011,7 @@ class MitigationTask:
             measure_noise_data=measure_noise_data,
             meas_qubits=self.meas_qubits,
             circuit_num_qubits=self.circuit_num_qubits,
+            postselect_mask_function=postselect_mask_function,
         )
 
     @staticmethod
@@ -910,6 +1021,7 @@ class MitigationTask:
         param_shape: tuple[int, ...],
         param_basis_pairs: list[tuple[tuple[int, ...], str]],
         trex_scale_factors: dict[str, float] | None = None,
+        postselect_mask: np.ndarray | None = None,
     ) -> tuple[
         np.typing.NDArray[np.float64], np.typing.NDArray[np.float64], np.typing.NDArray[np.float64]
     ]:
@@ -924,6 +1036,7 @@ class MitigationTask:
             param_shape: The shape of the parameter values.
             param_basis_pairs: The map between params ndindexes to measure basis.
             trex_scale_factors: A dictionary mapping each observable term to its scale factor for TREX mitigation.
+            postselect_mask: A boolean mask indicating which shots to keep or discard.
 
         Returns:
             A tuple ``(exp_vals, stds, ensemble_stds)``, where ``exp_vals`` are expectation values,
@@ -987,8 +1100,11 @@ class MitigationTask:
                 # Get measurement data for this configuration
                 # datum shape: (num_randomizations, shots_per_randomization, num_qubits)
                 datum = data[:, config_idx, :, :]
+                mask = postselect_mask[:, config_idx, :] if postselect_mask is not None else None
                 term_exp_val, term_ensemble_variance, term_twirl_variance = (
-                    _compute_single_term_exp_val_with_twirl_variance(observable_term, datum)
+                    _compute_single_term_exp_val_with_twirl_variance(
+                        observable_term, datum, postselect_mask=mask
+                    )
                 )
 
                 # Calculate scale factor in case TREX mitigation is used
@@ -996,13 +1112,20 @@ class MitigationTask:
                     trex_scale_factors[observable_term] if trex_scale_factors is not None else 1
                 )
 
+                term_shots = np.sum(mask) if mask is not None else total_shots
+
                 # Accumulate with coefficient
                 exp_val += coeff * term_exp_val * term_scale_factor
-                ensemble_variance += (coeff**2) * term_ensemble_variance * (term_scale_factor**2)
+                term_ensemble_var = (
+                    (coeff**2) * (term_ensemble_variance / term_shots) * (term_scale_factor**2)
+                    if term_shots > 0
+                    else np.nan
+                )
+                ensemble_variance += term_ensemble_var
                 twirl_variance += (coeff**2) * term_twirl_variance * (term_scale_factor**2)
 
             exp_vals[bcast_index] = exp_val
-            ensemble_stds[bcast_index] = np.sqrt(ensemble_variance / total_shots)
+            ensemble_stds[bcast_index] = np.sqrt(ensemble_variance)
             # When twirling is off (num_randomizations=1), stds equals ensemble_standard_error
             if num_randomizations == 1:
                 stds[bcast_index] = ensemble_stds[bcast_index]
@@ -1021,7 +1144,7 @@ class MitigationTask:
             passthrough: Passthrough_data dictionary loaded from a quantum program execution result.
             trex: A TREX instance containing a calibration circuit results executed in the same quantum program.
                 Should remain ``None`` in case TREX mitigation was not used or a TREX calibration was not executed as
-                part of thq same quantum program.
+                part of the same quantum program.
 
         Returns:
             A MitigationTask instance.
@@ -1066,6 +1189,7 @@ class MitigationTask:
         measure_noise_data: PauliLindbladMap | np.ndarray | None = None,
         meas_qubits: list[int] | None = None,
         circuit_num_qubits: int | None = None,
+        postselect_mask_function: Callable[[QuantumProgramItemResult], np.ndarray] | None = None,
     ) -> PubResult:
         """Process expectation values for a single item result.
 
@@ -1087,6 +1211,8 @@ class MitigationTask:
             circuit_num_qubits: The total number of qubits in the circuit. Used together with
                 ``meas_qubits`` to expand the data back to the full width. Must be given together
                 with ``meas_qubits``.
+            postselect_mask_function: A function that computes a postselection mask from the item result,
+                used to filter shots from the result. For example, :meth:`.PostSelector.compute_mask`.
 
         Returns:
             A PubResult which contains ``evs`` and ``std`` as fields in its data, where ``evs`` are expectation values,
@@ -1111,6 +1237,10 @@ class MitigationTask:
         # indices without any remapping.
         data = _expand_meas_data_and_apply_flips(
             data, item_result.get("measurement_flips._meas", None), meas_qubits, circuit_num_qubits
+        )
+
+        postselect_mask = (
+            postselect_mask_function(item_result) if postselect_mask_function is not None else None
         )
 
         trex_scale_factors = (
@@ -1142,6 +1272,7 @@ class MitigationTask:
                     param_shape,
                     param_basis_pairs,
                     trex_scale_factors,
+                    postselect_mask=postselect_mask,
                 )
             )
             data_bin = DataBin(
@@ -1172,9 +1303,11 @@ class MitigationTask:
             meas_basis_axis=1,
             avg_axis=0,
             rescale_factors=trex_scale_factors,
+            postselect_mask=postselect_mask,
         )
 
-        exp_vals, ensemble_stds = (np.array(x) for x in zip(*exp_val_and_std, strict=True))
+        exp_vals, ensemble_variances = (np.array(x) for x in zip(*exp_val_and_std, strict=True))
+        ensemble_stds = np.sqrt(ensemble_variances)
         data_bin = DataBin(evs=exp_vals, stds=ensemble_stds, shape=exp_vals.shape)
         return PubResult(data=data_bin)
 

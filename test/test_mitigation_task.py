@@ -32,10 +32,14 @@ from qiskit.primitives import PubResult
 from qiskit.primitives.containers.bindings_array import BindingsArray
 from qiskit.primitives.containers.observables_array import ObservablesArray
 from qiskit.quantum_info import Pauli, PauliList, SparsePauliOp
+from qiskit.transpiler import PassManager
 from qiskit_mitigation.mitigation_task import MitigationTask
+from qiskit_mitigation.postselection.passes import AddPostCircuitNonMarkovianErrorChecks
+from qiskit_mitigation.postselection.post_selector import PostSelector
 from qiskit_mitigation.trex import TREX
 from samplomatic import build
 from samplomatic.quantum_program import QuantumProgram, QuantumProgramResult
+from samplomatic.transpiler import generate_boxing_pass_manager
 from samplomatic.utils import find_unique_box_instructions
 
 from .trim_helpers import TrimMeasurementsTestsMixin, eigenstate_circuit, prepare_task
@@ -256,6 +260,88 @@ class TestBoxCircuit(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.task._box_circuit(_simple_circuit(), {"enable_measures": False})
 
+    def test_pass_manager_is_used_for_boxing(self):
+        """A ``PassManager`` replaces the one generated from the boxing options."""
+        pass_manager = generate_boxing_pass_manager(
+            enable_gates=True, enable_measures=True, measure_annotations="change_basis"
+        )
+        with patch("qiskit_mitigation.mitigation_task.generate_boxing_pass_manager") as mock_gen:
+            boxed = self.task._box_circuit(_simple_circuit(), pass_manager.run)
+        mock_gen.assert_not_called()
+        self.assertTrue(any(inst.operation.name == "box" for inst in boxed.data))
+        self.assertIn("_meas", [r.name for r in boxed.cregs])
+
+    def test_pass_manager_ignores_boxing_options_and_is_not_validated(self):
+        """Boxing options are not used when a ``PassManager`` is given, so their checks do not apply."""
+        pass_manager = generate_boxing_pass_manager(enable_gates=True, enable_measures=True)
+        boxed = self.task._box_circuit(_simple_circuit(), pass_manager.run)
+        self.assertIsInstance(boxed, QuantumCircuit)
+
+    def test_pass_manager_output_matches_equivalent_options(self):
+        """A ``PassManager`` built with the same options as a dict gives the same boxed circuit."""
+        options = {"enable_measures": True, "measure_annotations": "change_basis"}
+        from_dict = self.task._box_circuit(_simple_circuit(), dict(options))
+        from_pass_manager = self.task._box_circuit(
+            _simple_circuit(), generate_boxing_pass_manager(**options).run
+        )
+        self.assertEqual(
+            [inst.operation.name for inst in from_dict.data],
+            [inst.operation.name for inst in from_pass_manager.data],
+        )
+
+    def test_prepare_uses_pass_manager_end_to_end(self):
+        """``prepare`` with a ``PassManager`` builds a quantum program."""
+        pass_manager = generate_boxing_pass_manager(
+            enable_gates=True, enable_measures=True, measure_annotations="change_basis"
+        )
+        task = MitigationTask()
+        program = task.prepare(
+            _simple_circuit(),
+            SparsePauliOp("ZZ"),
+            None,
+            custom_boxing_options=pass_manager.run,
+            shots_per_randomization=8,
+            num_randomizations=2,
+        )
+        self.assertIsInstance(program, QuantumProgram)
+        self.assertEqual(task.custom_boxing_options, pass_manager.run)
+        self.assertTrue(any(inst.operation.name == "box" for inst in task.boxed_circuit.data))
+
+    def test_custom_boxing_function_is_used_for_boxing(self):
+        """A plain function that receives and returns a circuit can box the circuit."""
+        pass_manager = generate_boxing_pass_manager(enable_gates=True, enable_measures=True)
+        calls = []
+
+        def box(circuit):
+            calls.append(circuit)
+            return pass_manager.run(circuit)
+
+        boxed = self.task._box_circuit(_simple_circuit(), box)
+        self.assertEqual(len(calls), 1)
+        self.assertIn("_meas", [r.name for r in calls[0].cregs])
+        self.assertTrue(any(inst.operation.name == "box" for inst in boxed.data))
+
+    def test_custom_boxing_function_must_be_callable(self):
+        """A non-callable that is not a dict, such as a ``PassManager``, must raise ``TypeError``."""
+        pass_manager = generate_boxing_pass_manager(enable_measures=True)
+        for invalid in (pass_manager, "pm", 123, [], (1,)):
+            with self.subTest(invalid=invalid), self.assertRaises(TypeError):
+                self.task._box_circuit(_simple_circuit(), invalid)
+
+    def test_custom_boxing_function_must_return_circuit(self):
+        """A custom boxing function that does not return a circuit must raise ``TypeError``."""
+        with self.assertRaisesRegex(TypeError, "must return a boxed QuantumCircuit"):
+            self.task._box_circuit(_simple_circuit(), lambda circuit: None)
+
+    def test_custom_boxing_function_failure_raises_value_error(self):
+        """An exception raised by a custom boxing function must be wrapped in ``ValueError``."""
+
+        def failing(circuit):
+            raise RuntimeError("boom")
+
+        with self.assertRaisesRegex(ValueError, "boom"):
+            self.task._box_circuit(_simple_circuit(), failing)
+
     def test_existing_measurements_removed_before_boxing(self):
         """A circuit with pre-existing measurements should not cause double-measure issues."""
         qc = QuantumCircuit(2)
@@ -298,6 +384,48 @@ class TestBoxCircuit(unittest.TestCase):
         with self.assertRaises(ValueError):
             # Passing `enable_measures=False` will raise from the base guard clause
             MitigationTask._box_circuit(_simple_circuit(), {"enable_measures": False})
+
+
+# ---------------------------------------------------------------------------
+# MitigationTask._run_post_boxing_logic
+# ---------------------------------------------------------------------------
+
+
+class TestRunPostBoxingLogic(unittest.TestCase):
+    def test_run_post_boxing_logic_pass_manager_run(self):
+        qc = _simple_circuit()
+        pm = PassManager()
+        result = MitigationTask._run_post_boxing_logic(qc, pm.run)
+        self.assertIsInstance(result, QuantumCircuit)
+
+    def test_run_post_boxing_logic_custom_callable(self):
+        qc = _simple_circuit()
+        new_qc = QuantumCircuit(2)
+        result = MitigationTask._run_post_boxing_logic(qc, lambda circ: new_qc)
+        self.assertIs(result, new_qc)
+
+    def test_run_post_boxing_logic_invalid_logic_type(self):
+        qc = _simple_circuit()
+        for invalid_logic in (None, "pm", 123, [], {}, PassManager()):
+            with self.assertRaises(TypeError):
+                MitigationTask._run_post_boxing_logic(qc, invalid_logic)
+
+    def test_run_post_boxing_logic_invalid_circuit_type(self):
+        for invalid_qc in (None, "circuit", 123, [], {}):
+            with self.assertRaises(TypeError):
+                MitigationTask._run_post_boxing_logic(invalid_qc, lambda circ: circ)
+
+    def test_run_post_boxing_logic_invalid_return_type(self):
+        qc = _simple_circuit()
+        for invalid_return in (None, "circuit", 123):
+            with self.assertRaises(TypeError):
+                MitigationTask._run_post_boxing_logic(qc, lambda circ, r=invalid_return: r)
+
+    def test_run_post_boxing_logic_failure_raises_value_error(self):
+        qc = _simple_circuit()
+        mock_logic = MagicMock(side_effect=RuntimeError("Transpilation failed"))
+        with self.assertRaises(ValueError):
+            MitigationTask._run_post_boxing_logic(qc, mock_logic)
 
 
 # ---------------------------------------------------------------------------
@@ -501,6 +629,84 @@ class TestComputeExpectationValue(unittest.TestCase):
                 )
                 np.testing.assert_allclose(pub_result.data.evs, -1.0)
 
+    def test_non_broadcast_postselect_mask_function(self):
+        """``postselect_mask_function`` filters shots in non-broadcast mode."""
+        # 4 shots: shots 0 & 2 are |0> (ev +1 for Z), shots 1 & 3 are |1> (ev -1 for Z)
+        data = np.array([[[[False], [True], [False], [True]]]], dtype=bool)  # shape (1, 1, 4, 1)
+        result = {"_meas": data}
+
+        # Keep only shots 0 and 2 (|0> shots)
+        def mask_fn_zeros(_res):
+            return np.array([[[True, False, True, False]]])
+
+        pub_result_zeros = MitigationTask.compute_expectation_value(
+            result,
+            self._obs("Z"),
+            broadcast_obs_and_params=False,
+            meas_bases=[Pauli("Z")],
+            postselect_mask_function=mask_fn_zeros,
+        )
+        np.testing.assert_allclose(pub_result_zeros.data.evs, 1.0)
+
+        # Keep only shots 1 and 3 (|1> shots)
+        def mask_fn_ones(_res):
+            return np.array([[[False, True, False, True]]])
+
+        pub_result_ones = MitigationTask.compute_expectation_value(
+            result,
+            self._obs("Z"),
+            broadcast_obs_and_params=False,
+            meas_bases=[Pauli("Z")],
+            postselect_mask_function=mask_fn_ones,
+        )
+        np.testing.assert_allclose(pub_result_ones.data.evs, -1.0)
+
+    def test_broadcast_postselect_mask_function(self):
+        """``postselect_mask_function`` filters shots in broadcast mode."""
+        # shape (1, 1, 4, 1): 1 rand, 1 config, 4 shots, 1 bit
+        data = np.array([[[[False], [True], [False], [True]]]], dtype=bool)
+        result = {"_meas": data}
+
+        def mask_fn(_res):
+            return np.array([[[True, False, True, False]]])
+
+        pub_result = MitigationTask.compute_expectation_value(
+            result,
+            self._obs("Z"),
+            param_shape=(1,),
+            param_basis_pairs=[((0,), "Z")],
+            broadcast_obs_and_params=True,
+            postselect_mask_function=mask_fn,
+        )
+        np.testing.assert_allclose(pub_result.data.evs, [1.0])
+
+    def test_compute_expectation_value_with_post_selector(self):
+        """``PostSelector.compute_mask`` can be used as ``postselect_mask_function``."""
+        qc = QuantumCircuit(1)
+        creg = ClassicalRegister(1, "_meas")
+        qc.add_register(creg)
+        qc.measure(0, 0)
+        pm = PassManager([AddPostCircuitNonMarkovianErrorChecks()])
+        transpiled_qc = pm.run(qc)
+        selector = PostSelector.from_circuit(transpiled_qc, coupling_map=[])
+
+        # 4 shots for _meas: shots 0, 2 are 0 (|0>); shots 1, 3 are 1 (|1>)
+        # Post-check passes when _meas != _meas_ps (an X pulse was applied between measurements).
+        # Setting _meas_ps = all True means shots 0, 2 pass (False != True) and shots 1, 3 fail (True != True).
+        data_meas = np.array([[[[False], [True], [False], [True]]]], dtype=bool)
+        data_ps = np.array([[[[True], [True], [True], [True]]]], dtype=bool)
+        result = {"_meas": data_meas, "_meas_ps": data_ps}
+
+        pub_result = MitigationTask.compute_expectation_value(
+            result,
+            self._obs("Z"),
+            broadcast_obs_and_params=False,
+            meas_bases=[Pauli("Z")],
+            postselect_mask_function=selector.compute_mask,
+        )
+        # Shots 1 and 3 are discarded by node postselection, so only shots 0 and 2 (|0>) remain -> evs = 1.0
+        np.testing.assert_allclose(pub_result.data.evs, 1.0)
+
 
 # ---------------------------------------------------------------------------
 # MitigationTask._process_broadcasted_expectation_values  (static method)
@@ -583,6 +789,23 @@ class TestProcessBroadcastedExpectationValues(unittest.TestCase):
                 param_shape=(2,),
                 param_basis_pairs=[((0,), "ZZ")],  # only (0,) — (1,) is missing
             )
+
+    def test_process_broadcasted_with_postselect_mask(self):
+        """``_process_broadcasted_expectation_values`` with postselect_mask."""
+        obs = ObservablesArray([SparsePauliOp("Z")])
+        # 4 shots: 2 zeros, 2 ones
+        data = np.array([[[[False], [True], [False], [True]]]], dtype=bool)  # shape (1, 1, 4, 1)
+        mask = np.array([[[True, False, True, False]]])  # keep only zeros
+
+        exp_vals, stds, ens_stds = MitigationTask._process_broadcasted_expectation_values(
+            data,
+            obs,
+            param_shape=(1,),
+            param_basis_pairs=[((0,), "Z")],
+            postselect_mask=mask,
+        )
+        np.testing.assert_allclose(exp_vals, [1.0])
+        np.testing.assert_allclose(stds, ens_stds)
 
 
 class TestUnbroadcastIndex(unittest.TestCase):
@@ -886,6 +1109,22 @@ class TestExtractItemData(unittest.TestCase):
 
         self.assertIsNone(noise_data)
 
+    def test_raises_when_program_item_index_none_and_full_result(self):
+        """A ``QuantumProgramResult`` input must raise if the program item index is not set."""
+        task = MitigationTask()
+
+        result = QuantumProgramResult({"_meas": np.zeros((2, 1, 4, 2), dtype=bool)})
+        with self.assertRaisesRegex(ValueError, "program item index"):
+            task._extract_item_data(result, None)
+
+    def test_item_result_allowed_when_program_item_index_none(self):
+        """A bare item result must not require the program item index."""
+        task = MitigationTask()
+
+        item_result = {"_meas": np.zeros((2, 1, 4, 2), dtype=bool)}
+        result, _ = task._extract_item_data(item_result, None)
+        self.assertIs(result, item_result)
+
 
 # ---------------------------------------------------------------------------
 # MitigationTask._add_data_to_passthrough_data - all branches
@@ -974,6 +1213,15 @@ class TestFindUniqueLayers(unittest.TestCase):
         task.trex = TREX()
         self.assertEqual(task.find_unique_layers(qc), task.find_unique_layers(qc, trex=True))
         self.assertEqual(without_trex, task.find_unique_layers(qc, trex=False))
+
+    def test_callable_custom_boxing_options(self):
+        """A callable ``custom_boxing_options`` is used to box the circuit as given."""
+        qc = _simple_circuit()
+        qc.measure_all()
+        task = MitigationTask()
+        pass_manager = generate_boxing_pass_manager(enable_gates=True, enable_measures=True)
+        layers = task.find_unique_layers(qc, custom_boxing_options=pass_manager.run)
+        self.assertTrue(len(layers) > 0)
 
     def test_box_types_filter(self):
         """``box_types`` must filter the returned layers by their type."""
@@ -1198,6 +1446,35 @@ class TestMitigationTaskPrepare(unittest.TestCase):
         self.assertIsInstance(program, QuantumProgram)
         self.assertEqual(len(program.items), 1)
 
+    def test_prepare_with_post_boxing_logic(self):
+        """Passing ``post_boxing_logic`` to ``prepare`` should run it on the template circuit."""
+        task = MitigationTask()
+        dummy_transpiled_circuit = QuantumCircuit(2)
+        mock_logic = MagicMock(return_value=dummy_transpiled_circuit)
+
+        program = task.prepare(
+            self.circuit, self.obs, parameters=None, post_boxing_logic=mock_logic
+        )
+        mock_logic.assert_called_once()
+        self.assertIsInstance(mock_logic.call_args[0][0], QuantumCircuit)
+        self.assertIs(program.items[0].circuit, dummy_transpiled_circuit)
+
+    def test_prepare_with_invalid_post_boxing_logic_raises(self):
+        """Passing an invalid ``post_boxing_logic`` to ``prepare`` should raise TypeError."""
+        task = MitigationTask()
+        with self.assertRaises(TypeError):
+            task.prepare(self.circuit, self.obs, parameters=None, post_boxing_logic="not_callable")
+
+    def test_prepare_with_post_circuit_error_checks_pass(self):
+        """Test ``prepare`` with a real pass manager containing ``AddPostCircuitNonMarkovianErrorChecks``."""
+        task = MitigationTask()
+        pm = PassManager([AddPostCircuitNonMarkovianErrorChecks(x_pulse_type="rx")])
+        program = task.prepare(self.circuit, self.obs, parameters=None, post_boxing_logic=pm.run)
+        template_circuit = program.items[0].circuit
+        reg_names = [reg.name for reg in template_circuit.cregs]
+        self.assertIn("_meas", reg_names)
+        self.assertIn("_meas_ps", reg_names)
+
 
 # ---------------------------------------------------------------------------
 # MitigationTask.postprocess - basic flow
@@ -1223,6 +1500,36 @@ class TestMitigationTaskPostprocess(unittest.TestCase):
         item_result = {"_meas": np.zeros((2, 1, 4, 2), dtype=bool)}
         pub_result = task.postprocess(item_result)
         self.assertIsInstance(pub_result, PubResult)
+
+    def test_postprocess_with_postselect_mask_function(self):
+        """``postprocess`` forwards ``postselect_mask_function`` properly."""
+        task = self._prepared_task()
+        # 4 shots: 2 zeros (|00>), 2 ones (|01> where bit 0 is True -> ZZ eigenvalue is -1)
+        data = np.array(
+            [
+                [
+                    [
+                        [False, False],
+                        [True, False],
+                        [False, False],
+                        [True, False],
+                    ]
+                ]
+            ],
+            dtype=bool,
+        )
+        item_result = {"_meas": data}
+
+        # Without mask function, evs is 0.0 (half +1, half -1)
+        res_no_mask = task.postprocess(item_result)
+        np.testing.assert_allclose(res_no_mask.data.evs, [0.0])
+
+        # With mask function keeping only |00> shots (indices 0 and 2)
+        def mask_fn(_res):
+            return np.array([[[True, False, True, False]]])
+
+        res_masked = task.postprocess(item_result, postselect_mask_function=mask_fn)
+        np.testing.assert_allclose(res_masked.data.evs, [1.0])
 
     def test_postprocess_unsupported_version_raises(self):
         """``postprocess`` must raise ValueError when task VERSION is unsupported."""
@@ -1262,10 +1569,11 @@ class TestCreateInstanceFromPassthroughData(unittest.TestCase):
         self.assertIsInstance(task, MitigationTask)
 
     def test_program_item_index_set(self):
-        """The ``_program_item_index`` must match the passthrough value."""
+        """The ``program_item_index`` must match the passthrough value."""
         passthrough = self._minimal_passthrough(program_item_index=7)
         task = MitigationTask.create_instance_from_passthrough_data(passthrough)
         self.assertEqual(task._program_item_index, 7)
+        self.assertEqual(task.program_item_index, 7)
 
     def test_raises_when_version_missing(self):
         """Missing 'version' must raise ValueError."""

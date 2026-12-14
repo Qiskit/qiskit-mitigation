@@ -231,7 +231,7 @@ class GateFolding(MitigationTask):
     def _box_circuit(
         cls,
         circuit: QuantumCircuit,
-        boxing_options: dict | None,
+        boxing_options: dict | Callable[[QuantumCircuit], QuantumCircuit] | None,
         meas_qubits: Sequence[int] | None = None,
     ) -> QuantumCircuit:
         """Group the operations in the given ``circuit`` into boxes.
@@ -245,6 +245,8 @@ class GateFolding(MitigationTask):
         Args:
             circuit: The circuit to group into boxes.
             boxing_options: Dictionary of boxing options. If ``None``, default boxing options are used.
+                If a callable is given, it is called on the circuit and must return the boxed
+                circuit, and the options are not enforced.
             meas_qubits: Circuit qubit indices to measure. Forwarded to the base implementation.
                 If ``None``, all qubits are measured.
 
@@ -253,7 +255,7 @@ class GateFolding(MitigationTask):
 
         Raises:
             ValueError: If ``boxing_options["enable_measures"]`` is False.
-            ValueError: If the boxing pass manager fails to run.
+            ValueError: If the boxing function fails to run.
         """
         # The default boxing options for GateFolding are different from samplomatic defaults
         if boxing_options is None:
@@ -268,9 +270,13 @@ class GateFolding(MitigationTask):
     ) -> tuple[QuantumProgramItemResult, PauliLindbladMap | np.ndarray | None]:
         """Extract data from ``results`` and ``measure_noise_data``."""
         if isinstance(results, QuantumProgramResult):
-            item_results = results[
-                self._program_item_index : self._program_item_index + len(self.noise_factors)
-            ]
+            start = self._program_item_index
+            if start is None:
+                raise ValueError(
+                    "The program item index of the task is not set. Call ``prepare`` with a "
+                    "quantum program before extracting the task results from a program result."
+                )
+            item_results = results[start : start + len(self.noise_factors)]
             if self.trex is not None and measure_noise_data is None:
                 if self.trex.has_calibration_result():
                     measure_noise_data = self.trex.compute_noise_model(results)
@@ -293,13 +299,14 @@ class GateFolding(MitigationTask):
         circuit: QuantumCircuit,
         observables: ObservablesArray | Sequence[SparsePauliOp],
         parameters: np.ndarray | None,
-        custom_boxing_options: dict | None = None,
+        custom_boxing_options: dict | Callable[[QuantumCircuit], QuantumCircuit] | None = None,
         shots_per_randomization: int = 64,
         num_randomizations: int = 128,
         broadcast_obs_and_params: bool = False,
         trex: TREX | None = None,
         quantum_program: QuantumProgram | None = None,
         trim_measurements: bool = False,
+        post_boxing_logic: Callable[[QuantumCircuit], QuantumCircuit] | None = None,
         *,
         folding_method: Literal["random", "front", "back"] = "random",
         noise_factors: Sequence[float | int] = (1, 3, 5),
@@ -319,12 +326,28 @@ class GateFolding(MitigationTask):
         of the observables. Otherwise, every parameter will be executed for each observable (outer
         product of the parameters and observables). Note that the post-processing of an outer
         product is usually faster.
+        If a ``post_boxing_logic`` is provided, it is called on the template circuit after boxing and
+        building the template circuit, and the circuit it returns is used as the template in the
+        created program item.
 
         Args:
             circuit: The quantum circuit.
             observables: The observables to calculate their expectation values.
             parameters: The parameters of a parametric circuit.
             custom_boxing_options: The custom boxing options that will be used by :meth:`~samplomatic.transpiler.generate_boxing_pass_manager` function.
+                Alternatively, a callable that receives a :class:`~qiskit.circuit.QuantumCircuit` and
+                returns a :class:`~qiskit.circuit.QuantumCircuit` can be given, for example
+                ``pass_manager.run`` of a :class:`~qiskit.transpiler.PassManager`. In this case, it
+                replaces the boxing that is done with
+                :meth:`~samplomatic.transpiler.generate_boxing_pass_manager`, and the GateFolding boxing options
+                are not enforced. The returned circuit must be a **boxed circuit**: its operations must be
+                grouped into annotated boxes, as :meth:`~samplomatic.transpiler.generate_boxing_pass_manager`
+                does.
+
+                .. warning::
+                    Use with caution. The annotations of the boxes define important details of the way
+                    the final executed circuit is created, so the boxes produced by a custom boxing
+                    function must be consistent with the mitigation method and the rest of the workflow.
             shots_per_randomization: The number of shots per randomization.
             num_randomizations: The number of randomizations.
             broadcast_obs_and_params: Whether to broadcast observables and parameters.
@@ -334,6 +357,10 @@ class GateFolding(MitigationTask):
             trim_measurements: Whether to measure only the qubits that have instructions on them or
                 are in the support of the observables, instead of all the qubits of the circuit.
                 The measured qubits are available in ``meas_qubits`` after the call.
+            post_boxing_logic: A callable that receives the template circuit created for the
+                quantum program and returns a new circuit, for example ``pass_manager.run``. Note
+                that it is called on the circuit **after** boxing and building the template
+                circuit. If ``None``, the template circuit is not changed.
             folding_method: The technique to use to fold the 2-qubit gates to amplify the noise.
                 If the noise factor requires amplifying only a subset of the gates, then these
                 gates are selected according to the method:
@@ -414,6 +441,8 @@ class GateFolding(MitigationTask):
             )
             # Build the template and the samplex
             template, samplex = build(boxed_circuit)
+            if post_boxing_logic is not None:
+                template = self._run_post_boxing_logic(template, post_boxing_logic)
 
             # Prepare samplex_arguments
             samplex_arguments, shape = self._create_samplex_arguments(samplex, boxed_circuit)
@@ -486,6 +515,7 @@ class GateFolding(MitigationTask):
             Callable[..., np.ndarray], list[float], tuple[float, ...] | tuple[list[float], ...]
         ]
         | None = None,
+        postselect_mask_function: Callable[[QuantumProgramItemResult], np.ndarray] | None = None,
     ) -> PubResult:
         """Process expectation values for a single GateFolding task result.
 
@@ -509,6 +539,8 @@ class GateFolding(MitigationTask):
                 ``(function, p_0, bounds)``. The function should take the independent variable as the first argument and
                 the parameters to fit as separate remaining arguments. p_0 is an array of the initial guess for the parameters,
                 and bounds are the bounds on the parameters. These parameters will be sent as arguments for ``scipy.optimize.curve_fit`` function.
+            postselect_mask_function: A function that computes a postselection mask from an item result,
+                used to filter shots from the result. For example, :meth:`.PostSelector.compute_mask`.
 
         Returns:
             A PubResult which contains the following fields:
@@ -569,6 +601,7 @@ class GateFolding(MitigationTask):
             custom_fit=custom_fit,
             meas_qubits=self.meas_qubits,
             circuit_num_qubits=self.circuit_num_qubits,
+            postselect_mask_function=postselect_mask_function,
         )
 
     @staticmethod
@@ -585,6 +618,7 @@ class GateFolding(MitigationTask):
             Callable[..., np.ndarray], list[float], tuple[float, ...] | tuple[list[float], ...]
         ]
         | None = None,
+        postselect_mask: np.ndarray | None = None,
     ) -> tuple[
         np.typing.NDArray[np.float64],
         np.typing.NDArray[np.float64],
@@ -619,6 +653,7 @@ class GateFolding(MitigationTask):
                 ``(function, p_0, bounds)``. The function should take the independent variable as the first argument and
                 the parameters to fit as separate remaining arguments. p_0 is an array of the initial guess for the parameters,
                 and bounds are the bounds on the parameters. These parameters will be sent as arguments for ``scipy.optimize.curve_fit`` function.
+            postselect_mask: Optional boolean array used for postselection.
 
         Returns:
             A tuple with the following entries:
@@ -724,6 +759,9 @@ class GateFolding(MitigationTask):
                 noise_scaled_std_errors = []
                 for noise_factor_index in range(len(noise_factors)):
                     noise_factor_data = noise_amplified_data[noise_factor_index]
+                    ps_mask = (
+                        postselect_mask[noise_factor_index] if postselect_mask is not None else None
+                    )
                     if len(noise_factor_data.shape) == 5:
                         # combine the meas_bases and params into a single axis
                         new_shape = (
@@ -732,28 +770,54 @@ class GateFolding(MitigationTask):
                             *noise_factor_data.shape[3:],
                         )
                         noise_factor_data = noise_factor_data.reshape(new_shape)
+                        if ps_mask is not None:
+                            ps_mask_shape = (
+                                ps_mask.shape[0],
+                                ps_mask.shape[1] * ps_mask.shape[2],
+                                *ps_mask.shape[3:],
+                            )
+                            ps_mask = ps_mask.reshape(ps_mask_shape)
                     # Get measurement data for this configuration
                     # datum shape: (num_randomizations, shots_per_randomization, num_qubits)
                     datum = noise_factor_data[:, config_idx, :, :]
+                    mask = ps_mask[:, config_idx, :] if ps_mask is not None else None
                     term_exp_val, term_ensemble_variance, term_twirl_variance = (
-                        _compute_single_term_exp_val_with_twirl_variance(observable_term, datum)
+                        _compute_single_term_exp_val_with_twirl_variance(
+                            observable_term, datum, postselect_mask=mask
+                        )
                     )
                     noise_scaled_exp_vals.append(term_exp_val)
+                    if mask is not None:
+                        kept = np.broadcast_to(mask, datum.shape[:-1])
+                        term_shots = np.sum(kept)
+                        # Randomizations that kept at least one shot; the others are ignored
+                        # by the twirl variance.
+                        term_randomizations = int(np.count_nonzero(np.any(kept, axis=-1)))
+                    else:
+                        term_shots = total_shots
+                        term_randomizations = num_randomizations
                     # Standard error of the mean at this noise factor, used as the absolute
                     # uncertainty of the fit. The spread between randomizations captures both shot
-                    # noise and the randomization-to-randomization variation; with a single
-                    # randomization only the shot noise is available.
-                    if num_randomizations > 1:
-                        term_std_error = np.sqrt(term_twirl_variance / (num_randomizations - 1))
+                    # noise and the randomization-to-randomization variation; when only a single
+                    # randomization has shots only the shot noise is available.
+                    if term_randomizations > 1:
+                        term_std_error = np.sqrt(term_twirl_variance / (term_randomizations - 1))
+                    elif term_shots > 0:
+                        term_std_error = np.sqrt(term_ensemble_variance / term_shots)
                     else:
-                        term_std_error = np.sqrt(term_ensemble_variance / total_shots)
+                        term_std_error = np.nan
                     noise_scaled_std_errors.append(term_std_error)
 
                     noise_factors_exp_vals[(*bcast_index, noise_factor_index)] += (
                         coeff * term_exp_val * term_scale_factor
                     )
+                    term_ensemble_var = (
+                        (coeff**2) * (term_ensemble_variance / term_shots) * (term_scale_factor**2)
+                        if term_shots > 0
+                        else np.nan
+                    )
                     noise_factors_ensemble_variance[(*bcast_index, noise_factor_index)] += (
-                        (coeff**2) * term_ensemble_variance * term_scale_factor**2
+                        term_ensemble_var
                     )
                     noise_factors_twirl_variance[(*bcast_index, noise_factor_index)] += (
                         (coeff**2) * term_twirl_variance * term_scale_factor**2
@@ -804,7 +868,6 @@ class GateFolding(MitigationTask):
             for noise_factor_index in range(len(noise_factors)):
                 noise_factors_ensemble_stds[(*bcast_index, noise_factor_index)] = np.sqrt(
                     noise_factors_ensemble_variance[(*bcast_index, noise_factor_index)]
-                    / total_shots
                 )
                 noise_factors_twirl_stds[(*bcast_index, noise_factor_index)] = np.sqrt(
                     noise_factors_twirl_variance[(*bcast_index, noise_factor_index)]
@@ -833,7 +896,7 @@ class GateFolding(MitigationTask):
             passthrough: Passthrough_data dictionary loaded from a quantum program execution result.
             trex: A TREX instance containing a calibration circuit results executed in the same quantum program.
                 Should remain ``None`` in case TREX mitigation was not used or a TREX calibration was not executed as
-                part of thq same quantum program.
+                part of the same quantum program.
 
         Returns:
             A GateFolding instance.
@@ -897,6 +960,7 @@ class GateFolding(MitigationTask):
         | None = None,
         meas_qubits: list[int] | None = None,
         circuit_num_qubits: int | None = None,
+        postselect_mask_function: Callable[[QuantumProgramItemResult], np.ndarray] | None = None,
     ) -> PubResult:
         """Process expectation values for a single item result.
 
@@ -934,6 +998,8 @@ class GateFolding(MitigationTask):
             circuit_num_qubits: The total number of qubits in the circuit. Used together with
                 ``meas_qubits`` to expand the data back to the full width. Must be given together
                 with ``meas_qubits``.
+            postselect_mask_function: A function that computes a postselection mask from an item result,
+                used to filter shots from the result. For example, :meth:`.PostSelector.compute_mask`.
 
         Returns:
             A PubResult which contains the following fields:
@@ -1076,6 +1142,11 @@ class GateFolding(MitigationTask):
             extrapolator,
             trex_scale_factors,
             custom_fit,
+            postselect_mask=(
+                np.array([postselect_mask_function(ir) for ir in item_results])
+                if postselect_mask_function is not None
+                else None
+            ),
         )
 
         returned_extrapolated_exp_vals = (

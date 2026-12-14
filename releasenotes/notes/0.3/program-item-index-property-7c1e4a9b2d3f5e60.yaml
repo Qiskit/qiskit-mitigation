@@ -1,0 +1,6 @@
+---
+features:
+  - |
+    Added a read-only ``program_item_index`` property to :class:`.MitigationTask` (and so to
+    :class:`.PEC`, :class:`.GateFolding` and :class:`.PEA`) and to :class:`.TREX`. It returns the index
+    of the task's first item in the quantum program, or ``None`` if the task has not been prepared yet.

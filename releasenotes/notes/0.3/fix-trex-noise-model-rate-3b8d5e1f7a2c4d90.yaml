@@ -1,0 +1,14 @@
+---
+fixes:
+  - |
+    Fixed :meth:`.TREX.compute_noise_model`, which stored the measured flip probability ``p`` of
+    each qubit as the rate of the ``X`` term of the returned ``PauliLindbladMap``, instead of its rate ``r``, which
+    corresponds to a flip probability of ``(1 - exp(-2r)) / 2``. The stored rate is now ``-ln(1 - 2p) / 2``.
+    The expectation values mitigated with a learned noise model may change.
+upgrade:
+  - |
+    The version of :class:`.TREX` is now ``0.2``. Starting from this version,
+    :meth:`.TREX.compute_noise_model` raises a ``ValueError`` if the measured flip probability of a
+    qubit is ``0.5`` or higher, since the readout noise of such a qubit cannot be mitigated. Results
+    of programs created with TREX version ``0.1`` can still be loaded, and are not validated, so a
+    qubit with a flip probability of ``0.5`` or higher gets an infinite or NaN rate.

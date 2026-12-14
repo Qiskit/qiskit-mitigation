@@ -1,11 +1,12 @@
-Qiskit mitigation Guides
-------------------------
+Advanced shaded lightcone guides
+--------------------------------
 
 .. toctree::
   :maxdepth: 1
 
-   Gate folding with custom extrapolation <gate_folding_with_custom_extrapolation.ipynb>
-   PEA with noise learning <pea_with_noise_learning.ipynb>
-   PEC with TREX <PEC_with_TREX.ipynb>
-   PEC with Shaded-Lightcones <PEC_with_SLC.ipynb>
-   Postselection with non-Markovian error checks <postselection_with_non_markovian_error_checks.ipynb>
+   Method overview <slc_method_overview.rst>
+   Computing local scales <slc_local_scales.ipynb>
+   Tuning configuration options <slc_configuration_options.ipynb>
+   Tightening bounds with a speed limit <slc_speed_limit_tightening.ipynb>
+   Computing custom bounds <slc_custom_bounds.ipynb>
+   Interpreting visualizations <slc_interpreting_visualizations.ipynb>

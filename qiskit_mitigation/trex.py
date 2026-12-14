@@ -15,7 +15,7 @@
 from __future__ import annotations
 
 import warnings
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from typing import Any
 
 import numpy as np
@@ -31,6 +31,8 @@ from samplomatic import build
 from samplomatic.quantum_program import QuantumProgram, QuantumProgramResult, SamplexItem
 from samplomatic.transpiler import generate_boxing_pass_manager
 
+from qiskit_mitigation.utils.custom_boxing import _run_custom_boxing
+
 
 class TREX:
     """Mitigates readout errors in expectation values using the Twirled Readout Error eXtinction (TREX) method.
@@ -42,31 +44,45 @@ class TREX:
     mitigation tasks.
     """
 
-    VERSION = "0.1"
+    VERSION = "0.2"
 
     def __init__(self):
         """Instantiate a TREX task."""
         self.tasks = []
         self.noise_model = None
         self.boxed_circuit = None
-        self._program_item_index = None
+        self._program_item_index: int | None = None
+
+    @property
+    def program_item_index(self) -> int | None:
+        """The index of the TREX calibration item in the quantum program.
+
+        ``None`` if :meth:`prepare` has not been called yet.
+        """
+        return self._program_item_index
 
     @staticmethod
-    def _edit_boxing_options(boxing_options: dict | None) -> dict:
+    def _edit_boxing_options(
+        boxing_options: dict | Callable[[QuantumCircuit], QuantumCircuit] | None,
+    ) -> dict | Callable[[QuantumCircuit], QuantumCircuit]:
         """Add the boxing options that a task needs in order to use TREX.
 
         Measurements are enabled and annotated for all qubits. The given dict is not modified.
+        A callable is returned unchanged, since it replaces the boxing options and cannot be edited.
 
         Args:
             boxing_options: The boxing options of a mitigation task. If ``None``, the TREX
                 boxing options only are returned.
 
         Returns:
-            A new dict with the boxing options, including the options required by TREX.
+            A new dict with the boxing options, including the options required by TREX, or the
+            given custom boxing function.
 
         Raises:
             ValueError: If ``boxing_options["enable_measures"]`` is ``False``.
         """
+        if boxing_options is not None and not isinstance(boxing_options, dict):
+            return boxing_options
         if boxing_options is None:
             return {"enable_measures": True, "measure_annotations": "all"}
         edited_boxing_options = boxing_options.copy()
@@ -91,7 +107,7 @@ class TREX:
             passthrough: Passthrough_data dictionary loaded from a quantum program.
             trex: A TREX instance containing a calibration circuit results executed in the same quantum program.
                 Should remain ``None`` in case TREX mitigation was not used or a TREX calibration was not executed as
-                part of thq same quantum program.
+                part of the same quantum program.
 
         Returns:
             A MitigationTask instance.
@@ -112,7 +128,7 @@ class TREX:
         self,
         num_randomizations: int,
         quantum_program: QuantumProgram,
-        custom_boxing_options: dict | None = None,
+        custom_boxing_options: dict | Callable[[QuantumCircuit], QuantumCircuit] | None = None,
     ) -> QuantumProgram:
         """Adds a TREX calibration item to the quantum program.
 
@@ -121,7 +137,8 @@ class TREX:
         qubits of its circuit. The classical register of the measurement is named ``_meas`` and has
         ``m + 1`` bits, where ``m`` is the largest measured qubit index, so that column ``i`` of the
         calibration is always circuit qubit ``i``. Columns of qubits that no task measures are not
-        measured and always hold zeros.
+        measured and always hold zeros. The quantum register of the calibration circuit has as many
+        qubits as the widest circuit of the tasks.
 
         The calibration item is built without noise maps, so if ``custom_boxing_options`` sets
         ``inject_noise_targets`` to ``"all"`` or ``"measures"``, it is replaced with ``"none"`` in
@@ -131,6 +148,10 @@ class TREX:
             num_randomizations: Number of randomizations for the TREX calibration.
             quantum_program: The quantum program to add an item for.
             custom_boxing_options: The custom boxing options that will be used by :meth:`~samplomatic.transpiler.generate_boxing_pass_manager` function.
+                Alternatively, a callable that receives a :class:`~qiskit.circuit.QuantumCircuit` and
+                returns a boxed :class:`~qiskit.circuit.QuantumCircuit` can be given, for example
+                ``pass_manager.run``. In this case, it is used to box the calibration circuit
+                instead, and the boxing options are not used.
 
         Returns:
             The input :class:`~.QuantumProgram` instance with added TREX calibration item.
@@ -139,11 +160,11 @@ class TREX:
             raise ValueError(
                 "A TREX must be connected to at least one mitigation task to create a calibration task."
             )
-        cal_qubits = self._calibration_qubits(
-            [task.circuit for task in self.tasks], [task.meas_qubits for task in self.tasks]
-        )
+        circuits = [task.circuit for task in self.tasks]
+        cal_qubits = self._calibration_qubits(circuits, [task.meas_qubits for task in self.tasks])
+
         boxed_circuit = self._prepare_calibration_circuit(
-            max(cal_qubits) + 1,
+            max(circuit.num_qubits for circuit in circuits),
             custom_boxing_options,
             cal_qubits,
             disable_measure_noise_injection=True,
@@ -216,7 +237,7 @@ class TREX:
     def _box_circuit(
         cls,
         circuit: QuantumCircuit,
-        boxing_options: dict | None,
+        boxing_options: dict | Callable[[QuantumCircuit], QuantumCircuit] | None,
         disable_measure_noise_injection: bool = False,
     ) -> QuantumCircuit:
         """Group the operations in the given ``circuit`` into boxes.
@@ -227,7 +248,9 @@ class TREX:
         Args:
             circuit: The circuit to group into boxes.
             boxing_options: Dictionary of :meth:`~samplomatic.transpiler.generate_boxing_pass_manager` options.
-                If ``None``, default trex boxing options are used.
+                If ``None``, default trex boxing options are used. If a callable is given, it is
+                called on the circuit and must return the boxed circuit, and the boxing options are
+                not used.
             disable_measure_noise_injection: If ``True`` and ``inject_noise_targets`` is ``"all"`` or
                 ``"measures"``, it is replaced with ``"none"``. The calibration item is built
                 without noise maps, so its measurements must not inject noise.
@@ -238,8 +261,12 @@ class TREX:
         Raises:
             ValueError: If ``boxing_options["enable_measures"]`` is False.
             ValueError: If ``boxing_options["measure_annotations"]`` is not `twirl`.
-            ValueError: If the boxing pass manager fails to run.
+            ValueError: If the boxing function fails to run.
+            TypeError: If ``boxing_options`` is not a dict, ``None`` or a callable, or the callable
+                does not return a :class:`~qiskit.circuit.QuantumCircuit`.
         """
+        if boxing_options is not None and not isinstance(boxing_options, dict):
+            return _run_custom_boxing(circuit, boxing_options)
         if boxing_options is None:
             boxing_options = {}
         edited_boxing_options = boxing_options.copy()
@@ -268,19 +295,21 @@ class TREX:
     def _prepare_calibration_circuit(
         self,
         num_qubits: int,
-        custom_boxing_options: dict | None = None,
+        custom_boxing_options: dict | Callable[[QuantumCircuit], QuantumCircuit] | None = None,
         meas_qubits: Sequence[int] | None = None,
         disable_measure_noise_injection: bool = False,
     ) -> QuantumCircuit:
         """Creates a boxed TREX calibration circuit.
 
-        The calibration circuit has ``num_qubits`` qubits and a ``_meas`` register of the same
-        size, in which qubit ``i`` is measured into bit ``i``. The boxed calibration circuit is
-        saved in ``self.boxed_circuit``.
+        The calibration circuit has ``num_qubits`` qubits and a ``_meas`` register with a size of
+        ``max(meas_qubits) + 1`` (``num_qubits`` bits if ``meas_qubits`` is ``None``), in which qubit ``i`` is measured
+        into bit ``i``. The boxed calibration circuit is saved in ``self.boxed_circuit``.
 
         Args:
             num_qubits: The number of qubits of the calibration circuit.
             custom_boxing_options: The custom boxing options that will be used by :meth:`~samplomatic.transpiler.generate_boxing_pass_manager` function.
+                If a callable is given, it is called on the circuit and must return the boxed
+                circuit, and the boxing options are not used.
             meas_qubits: The qubits to measure. Bits of the other qubits are not written. If
                 ``None``, all the ``num_qubits`` qubits are measured.
             disable_measure_noise_injection: Whether to disable noise injection in the measurement
@@ -289,7 +318,8 @@ class TREX:
         Returns:
             The boxed calibration circuit for TREX factors calculation.
         """
-        classical_cal_reg = ClassicalRegister(num_qubits, name="_meas")
+        num_bits = num_qubits if meas_qubits is None else max(meas_qubits) + 1
+        classical_cal_reg = ClassicalRegister(num_bits, name="_meas")
         trex_circuit = QuantumCircuit(num_qubits)
         trex_circuit.add_register(classical_cal_reg)
         if meas_qubits is None:
@@ -317,8 +347,41 @@ class TREX:
     def _compute_noise_model_0_1(self, results: QuantumProgramResult) -> PauliLindbladMap:
         """Compute noise model from program results for TREX version 0.1.
 
+        A qubit with a measured flip probability of ``0.5`` or higher is not rejected, so its rate
+        is infinite or NaN. This allows loading results that were produced before the validation
+        of version 0.2 was added.
+
         Args:
             results: QuantumProgramResult which contains the TREX calibration circuit results.
+
+        Returns:
+            The learned readout noise model as a ``PauliLindbladMap``.
+        """
+        return self._learn_noise_model(results, validate_flip_probability=False)
+
+    def _compute_noise_model_0_2(self, results: QuantumProgramResult) -> PauliLindbladMap:
+        """Compute noise model from program results for TREX version 0.2.
+
+        Args:
+            results: QuantumProgramResult which contains the TREX calibration circuit results.
+
+        Returns:
+            The learned readout noise model as a ``PauliLindbladMap``.
+
+        Raises:
+            ValueError: If the measured flip probability of a qubit is ``0.5`` or higher.
+        """
+        return self._learn_noise_model(results, validate_flip_probability=True)
+
+    def _learn_noise_model(
+        self, results: QuantumProgramResult, validate_flip_probability: bool
+    ) -> PauliLindbladMap:
+        """Learn the readout noise model from the TREX calibration results.
+
+        Args:
+            results: QuantumProgramResult which contains the TREX calibration circuit results.
+            validate_flip_probability: Whether to raise if the measured flip probability of a qubit
+                is ``0.5`` or higher.
 
         Returns:
             The learned readout noise model as a ``PauliLindbladMap``.
@@ -349,7 +412,16 @@ class TREX:
             excited_state_count = np.sum(noise_calibration_data_flipped[:, :, qubit_index])
             total_shots = len(noise_calibration_data_flipped[:, :, qubit_index].flatten())
             flip_rate = excited_state_count / total_shots
-            noise_list.append(("X", [qubit_index], flip_rate))
+            if validate_flip_probability and flip_rate >= 0.5:
+                raise ValueError(
+                    f"The measured flip probability of qubit {qubit_index} is {flip_rate}, which "
+                    "is not below 0.5. The readout noise of this qubit cannot be mitigated."
+                )
+            # A ``PauliLindbladMap`` rate ``r`` of an ``X`` term flips the qubit with probability
+            # ``(1 - exp(-2r)) / 2``, so the rate matching the flip probability ``p`` is
+            # ``-ln(1 - 2p) / 2``. Its Pauli fidelity for ``Z`` is then ``1 - 2p``.
+            rate = -np.log(1 - 2 * flip_rate) / 2
+            noise_list.append(("X", [qubit_index], rate))
         readout_noise = PauliLindbladMap.from_sparse_list(noise_list, num_qubits=num_qubits)
         self.noise_model = readout_noise
         return readout_noise
@@ -440,4 +512,7 @@ class TREX:
         return scales_each_observable
 
 
-VERSION_TO_CALC_NOISE_FUNC = {"0.1": TREX._compute_noise_model_0_1}
+VERSION_TO_CALC_NOISE_FUNC = {
+    "0.1": TREX._compute_noise_model_0_1,
+    "0.2": TREX._compute_noise_model_0_2,
+}

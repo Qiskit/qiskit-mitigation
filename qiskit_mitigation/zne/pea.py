@@ -93,7 +93,7 @@ class PEA(MitigationTask):
     def _box_circuit(
         cls,
         circuit: QuantumCircuit,
-        boxing_options: dict | None,
+        boxing_options: dict | Callable[[QuantumCircuit], QuantumCircuit] | None,
         meas_qubits: Sequence[int] | None = None,
     ) -> QuantumCircuit:
         """Group the operations in the given ``circuit`` into boxes.
@@ -107,6 +107,8 @@ class PEA(MitigationTask):
         Args:
             circuit: The circuit to group into boxes.
             boxing_options: Dictionary of boxing options. If ``None``, default boxing options are used.
+                If a callable is given, it is called on the circuit and must return the boxed
+                circuit, and the options are not enforced.
             meas_qubits: Circuit qubit indices to measure. Forwarded to the base implementation.
                 If ``None``, all qubits are measured.
 
@@ -119,8 +121,10 @@ class PEA(MitigationTask):
                 ``boxing_options["enable_gates"]`` is False,
                 ``boxing_options["inject_noise_targets"]`` not in ["gates", "all"],
                 ``boxing_options["inject_noise_strategy"]`` is "no_modification".
-            ValueError: If the boxing pass manager fails to run.
+            ValueError: If the boxing function fails to run.
         """
+        if boxing_options is not None and not isinstance(boxing_options, dict):
+            return super()._box_circuit(circuit, boxing_options, meas_qubits)
         if boxing_options is None:
             boxing_options = {}
         # Force PEA related options
@@ -149,13 +153,14 @@ class PEA(MitigationTask):
         circuit: QuantumCircuit,
         observables: ObservablesArray | Sequence[SparsePauliOp],
         parameters: np.ndarray | None,
-        custom_boxing_options: dict | None = None,
+        custom_boxing_options: dict | Callable[[QuantumCircuit], QuantumCircuit] | None = None,
         shots_per_randomization: int = 64,
         num_randomizations: int = 128,
         broadcast_obs_and_params: bool = False,
         trex: TREX | None = None,
         quantum_program: QuantumProgram | None = None,
         trim_measurements: bool = False,
+        post_boxing_logic: Callable[[QuantumCircuit], QuantumCircuit] | None = None,
         *,
         noise_maps: dict[str, PauliLindbladMap] | None = None,
         noise_factors: Sequence[float | int] = (1, 3, 5),
@@ -175,12 +180,28 @@ class PEA(MitigationTask):
         of the observables. Otherwise, every parameter will be executed for each observable (outer
         product of the parameters and observables). Note that the post-processing of an outer
         product is usually faster.
+        If a ``post_boxing_logic`` is provided, it is called on the template circuit after boxing and
+        building the template circuit, and the circuit it returns is used as the template in the
+        created program item.
 
         Args:
             circuit: The quantum circuit.
             observables: The observables to calculate their expectation values.
             parameters: The parameters of a parametric circuit.
             custom_boxing_options: The custom boxing options that will be used by :meth:`~samplomatic.transpiler.generate_boxing_pass_manager` function.
+                Alternatively, a callable that receives a :class:`~qiskit.circuit.QuantumCircuit` and
+                returns a :class:`~qiskit.circuit.QuantumCircuit` can be given, for example
+                ``pass_manager.run`` of a :class:`~qiskit.transpiler.PassManager`. In this case, it
+                replaces the boxing that is done with
+                :meth:`~samplomatic.transpiler.generate_boxing_pass_manager`, and the PEA boxing options
+                are not enforced. The returned circuit must be a **boxed circuit**: its operations must be
+                grouped into annotated boxes, as :meth:`~samplomatic.transpiler.generate_boxing_pass_manager`
+                does.
+
+                .. warning::
+                    Use with caution. The annotations of the boxes define important details of the way
+                    the final executed circuit is created, so the boxes produced by a custom boxing
+                    function must be consistent with the mitigation method and the rest of the workflow.
             shots_per_randomization: The number of shots per randomization.
             num_randomizations: The number of randomizations.
             broadcast_obs_and_params: Whether to broadcast observables and parameters.
@@ -197,6 +218,10 @@ class PEA(MitigationTask):
                     (:func:`~qiskit_mitigation.find_combined_unique_layers` or
                     :meth:`~qiskit_mitigation.MitigationTask.find_unique_layers`) if and only if
                     ``trim_measurements=True`` is passed to ``prepare``, and pass the same observables.
+            post_boxing_logic: A callable that receives the template circuit created for the
+                quantum program and returns a new circuit, for example ``pass_manager.run``. Note
+                that it is called on the circuit **after** boxing and building the template
+                circuit. If ``None``, the template circuit is not changed.
             noise_maps: A mapping between layer ref to a noise model to use for noise amplification.
                 The dict might contain layers not present in the given circuit, but must contain all
                 the mitigated layers. Assumes that the unique layers used for noise learning were extracted
@@ -264,6 +289,8 @@ class PEA(MitigationTask):
         self.boxed_circuit = boxed_circuit
         # Build the template and the samplex
         template, samplex = build(boxed_circuit)
+        if post_boxing_logic is not None:
+            template = self._run_post_boxing_logic(template, post_boxing_logic)
 
         # Prepare samplex_arguments
         samplex_arguments, shape = self._create_samplex_arguments(samplex, boxed_circuit)
@@ -360,6 +387,7 @@ class PEA(MitigationTask):
             Callable[..., np.ndarray], list[float], tuple[float, ...] | tuple[list[float], ...]
         ]
         | None = None,
+        postselect_mask_function: Callable[[QuantumProgramItemResult], np.ndarray] | None = None,
     ) -> PubResult:
         """Process expectation values for a single item result.
 
@@ -383,6 +411,8 @@ class PEA(MitigationTask):
                 ``(function, p_0, bounds)``. The function should take the independent variable as the first argument and
                 the parameters to fit as separate remaining arguments. p_0 is an array of the initial guess for the parameters,
                 and bounds are the bounds on the parameters. These parameters will be sent as arguments for ``scipy.optimize.curve_fit`` function.
+            postselect_mask_function: A function that computes a postselection mask from the item result,
+                used to filter shots from the result. For example, :meth:`.PostSelector.compute_mask`.
 
         Returns:
             A PubResult which contains the following fields:
@@ -441,6 +471,7 @@ class PEA(MitigationTask):
             custom_fit=custom_fit,
             meas_qubits=self.meas_qubits,
             circuit_num_qubits=self.circuit_num_qubits,
+            postselect_mask_function=postselect_mask_function,
         )
 
     @staticmethod
@@ -453,7 +484,7 @@ class PEA(MitigationTask):
             passthrough: Passthrough_data dictionary loaded from a quantum program execution result.
             trex: A TREX instance containing a calibration circuit results executed in the same quantum program.
                 Should remain ``None`` in case TREX mitigation was not used or a TREX calibration was not executed as
-                part of thq same quantum program.
+                part of the same quantum program.
 
         Returns:
             A PEA instance.
@@ -515,6 +546,7 @@ class PEA(MitigationTask):
         | None = None,
         meas_qubits: list[int] | None = None,
         circuit_num_qubits: int | None = None,
+        postselect_mask_function: Callable[[QuantumProgramItemResult], np.ndarray] | None = None,
     ) -> PubResult:
         """Process expectation values for a single item result.
 
@@ -552,6 +584,8 @@ class PEA(MitigationTask):
             circuit_num_qubits: The total number of qubits in the circuit. Used together with
                 ``meas_qubits`` to expand the data back to the full width. Must be given together
                 with ``meas_qubits``.
+            postselect_mask_function: A function that computes a postselection mask from the item result,
+                used to filter shots from the result. For example, :meth:`.PostSelector.compute_mask`.
 
         Returns:
             A PubResult which contains the following fields:
@@ -674,6 +708,11 @@ class PEA(MitigationTask):
             extrapolator,
             trex_scale_factors,
             custom_fit=custom_fit,
+            postselect_mask=(
+                postselect_mask_function(item_result)
+                if postselect_mask_function is not None
+                else None
+            ),
         )
         returned_extrapolated_exp_vals = (
             None if np.asarray(extrapolated_noise_factors).size == 0 else extrapolated_exp_vals
