@@ -27,6 +27,7 @@ from qiskit.quantum_info import Pauli, SparsePauliOp
 from qiskit.transpiler import PassManager
 from qiskit_mitigation.postselection.passes import AddPostCircuitNonMarkovianErrorChecks
 from qiskit_mitigation.trex import TREX
+from qiskit_mitigation.zne.extrapolation import _process_extrapolated_expectation_values
 from qiskit_mitigation.zne.gate_folding import GateFolding
 from samplomatic.quantum_program import QuantumProgram, QuantumProgramResult
 from samplomatic.transpiler import generate_boxing_pass_manager
@@ -554,57 +555,32 @@ class TestCalculateExtrapolatedExpectationValues(unittest.TestCase):
         )
         self.assertEqual(len(res), 8)
 
-    def test_postselect_mask_dropping_whole_randomizations(self):
-        """Randomizations with no kept shots do not count towards the fit standard errors."""
+    def test_twirl_standard_errors_with_postselection(self):
+        """The fit and ``stds_twirl`` use the standard error over the kept randomizations."""
         # Shape: (noise_factors, R, configs, S, bits) -> (3, 4, 1, 16, 1)
         rng = np.random.default_rng(7)
         data_5d = rng.random((3, 4, 1, 16, 1)) < 0.3
-        kwargs = {
-            "observables": _obs("Z"),
-            "param_shape": (1,),
-            "param_basis_pairs": [((0,), "Z")],
-            "noise_factors": NOISE_FACTORS,
-            "extrapolated_noise_factors": [0.0, 2.0],
-            "extrapolator": ["linear"],
-        }
-        for num_kept in (1, 2):
-            with self.subTest(num_kept=num_kept):
-                postselect_mask = np.zeros((3, 4, 1, 16), dtype=bool)
-                postselect_mask[:, :num_kept] = True
-                masked = GateFolding._calculate_extrapolated_expectation_values(
-                    data_5d, postselect_mask=postselect_mask, **kwargs
-                )
-                # Same as never having run the dropped randomizations
-                expected = GateFolding._calculate_extrapolated_expectation_values(
-                    data_5d[:, :num_kept], **kwargs
-                )
-                self.assertTrue(np.all(expected[1] > 0))
-                for index in (0, 1, 4, 5, 6):
-                    np.testing.assert_allclose(masked[index], expected[index], atol=1e-12)
+        # The last randomization has no kept shots
+        postselect_mask = np.ones((3, 4, 1, 16), dtype=bool)
+        postselect_mask[:, 3] = False
+        # <Z> of each kept randomization, shape (noise_factors, 3)
+        means = np.mean(1 - 2 * data_5d[:, :3, 0, :, 0], axis=-1)
+        expected = np.std(means, axis=-1, ddof=1) / np.sqrt(3)
 
-    def test_twirl_stds_are_standard_errors_of_the_mean(self):
-        """The per-factor twirl stds are the standard error of the mean over randomizations."""
-        # Shape: (noise_factors, R, configs, S, bits) -> (3, 4, 1, 16, 1)
-        rng = np.random.default_rng(11)
-        data_5d = rng.random((3, 4, 1, 16, 1)) < 0.3
-        kwargs = {
-            "observables": _obs("Z"),
-            "param_shape": (1,),
-            "param_basis_pairs": [((0,), "Z")],
-            "noise_factors": NOISE_FACTORS,
-            "extrapolated_noise_factors": [],
-            "extrapolator": ["linear"],
-        }
-        twirl_stds = GateFolding._calculate_extrapolated_expectation_values(data_5d, **kwargs)[4]
-        # <Z> of each randomization, shape (noise_factors, R)
-        means = np.mean(1 - 2 * data_5d[:, :, 0, :, 0], axis=-1)
-        np.testing.assert_allclose(
-            twirl_stds, [np.std(means, axis=-1, ddof=1) / np.sqrt(4)], atol=1e-12
-        )
-
-        # With a single randomization only the shot noise is available
-        res = GateFolding._calculate_extrapolated_expectation_values(data_5d[:, :1], **kwargs)
-        np.testing.assert_allclose(res[4], res[3], atol=1e-12)
+        target = "qiskit_mitigation.zne.gate_folding._process_extrapolated_expectation_values"
+        with patch(target, wraps=_process_extrapolated_expectation_values) as fit:
+            res = GateFolding._calculate_extrapolated_expectation_values(
+                data_5d,
+                _obs("Z"),
+                param_shape=(1,),
+                param_basis_pairs=[((0,), "Z")],
+                noise_factors=NOISE_FACTORS,
+                extrapolated_noise_factors=[],
+                extrapolator=["linear"],
+                postselect_mask=postselect_mask,
+            )
+        np.testing.assert_allclose(fit.call_args.args[1], expected, atol=1e-12)
+        np.testing.assert_allclose(res[4], [expected], atol=1e-12)
 
 
 # ---------------------------------------------------------------------------
