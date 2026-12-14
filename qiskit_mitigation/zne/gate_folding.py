@@ -549,7 +549,8 @@ class GateFolding(MitigationTask):
             - ``std``: the standard deviations of the extrapolated expectation values evaluated at the zero noise point.
             - ``evs_noise_factors``: expectation values calculated at the noise_factors points.
             - ``stds_noise_factors``: standard deviations calculated at the noise_factors points.
-            - ``stds_twirl_noise_factors``: standard deviations between different randomizations calculated at the
+            - ``stds_twirl_noise_factors``: standard errors of the mean estimated from the spread between
+                randomizations (from the shot noise for a single randomization), calculated at the
                 noise_factors points.
             - ``evs_extrapolated``: expectation values evaluated at the extrapolated_noise_factors points.
                 Set to None if ``extrapolated_noise_factors`` is None.
@@ -819,8 +820,10 @@ class GateFolding(MitigationTask):
                     noise_factors_ensemble_variance[(*bcast_index, noise_factor_index)] += (
                         term_ensemble_var
                     )
+                    # Accumulated as the variance of the mean, so that the reported twirl
+                    # standard errors match the uncertainties given to the fit.
                     noise_factors_twirl_variance[(*bcast_index, noise_factor_index)] += (
-                        (coeff**2) * term_twirl_variance * term_scale_factor**2
+                        (coeff**2) * term_std_error**2 * term_scale_factor**2
                     )
 
                 (
@@ -871,7 +874,6 @@ class GateFolding(MitigationTask):
                 )
                 noise_factors_twirl_stds[(*bcast_index, noise_factor_index)] = np.sqrt(
                     noise_factors_twirl_variance[(*bcast_index, noise_factor_index)]
-                    / num_randomizations
                 )
             selected_extrapolators.append(selected_extrapolators_per_term)
 
@@ -1008,7 +1010,8 @@ class GateFolding(MitigationTask):
             - ``std``: the standard deviations of the extrapolated expectation values evaluated at the zero noise point.
             - ``evs_noise_factors``: expectation values calculated at the noise_factors points.
             - ``stds_noise_factors``: standard deviations calculated at the noise_factors points.
-            - ``stds_twirl_noise_factors``: standard deviations between different randomizations calculated at the
+            - ``stds_twirl_noise_factors``: standard errors of the mean estimated from the spread between
+                randomizations (from the shot noise for a single randomization), calculated at the
                 noise_factors points.
             - ``evs_extrapolated``: expectation values evaluated at the extrapolated_noise_factors points.
                 Set to None if ``extrapolated_noise_factors`` is None.

@@ -579,8 +579,32 @@ class TestCalculateExtrapolatedExpectationValues(unittest.TestCase):
                     data_5d[:, :num_kept], **kwargs
                 )
                 self.assertTrue(np.all(expected[1] > 0))
-                for index in (0, 1, 5, 6):
+                for index in (0, 1, 4, 5, 6):
                     np.testing.assert_allclose(masked[index], expected[index], atol=1e-12)
+
+    def test_twirl_stds_are_standard_errors_of_the_mean(self):
+        """The per-factor twirl stds are the standard error of the mean over randomizations."""
+        # Shape: (noise_factors, R, configs, S, bits) -> (3, 4, 1, 16, 1)
+        rng = np.random.default_rng(11)
+        data_5d = rng.random((3, 4, 1, 16, 1)) < 0.3
+        kwargs = {
+            "observables": _obs("Z"),
+            "param_shape": (1,),
+            "param_basis_pairs": [((0,), "Z")],
+            "noise_factors": NOISE_FACTORS,
+            "extrapolated_noise_factors": [],
+            "extrapolator": ["linear"],
+        }
+        twirl_stds = GateFolding._calculate_extrapolated_expectation_values(data_5d, **kwargs)[4]
+        # <Z> of each randomization, shape (noise_factors, R)
+        means = np.mean(1 - 2 * data_5d[:, :, 0, :, 0], axis=-1)
+        np.testing.assert_allclose(
+            twirl_stds, [np.std(means, axis=-1, ddof=1) / np.sqrt(4)], atol=1e-12
+        )
+
+        # With a single randomization only the shot noise is available
+        res = GateFolding._calculate_extrapolated_expectation_values(data_5d[:, :1], **kwargs)
+        np.testing.assert_allclose(res[4], res[3], atol=1e-12)
 
 
 # ---------------------------------------------------------------------------

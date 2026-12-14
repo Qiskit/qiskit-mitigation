@@ -16,6 +16,13 @@ fixes:
     randomization has shots, and randomizations whose shots were all discarded by post-selection
     are not counted. The reported standard errors are the input errors propagated through the
     fit; they are finite for exactly determined fits and no longer depend on the fit residuals.
+  - |
+    Fixed the ``stds_twirl_noise_factors`` field returned by :class:`.GateFolding` and
+    :class:`.PEA`. It is now the same standard error of the mean that is given to the fit. It was
+    previously slightly too small (the variance between randomizations was divided by the number
+    of randomizations instead of that number minus one), counted randomizations whose shots were
+    all discarded by post-selection, and was the per-shot standard deviation rather than a
+    standard error when there was a single randomization.
 upgrade:
   - |
     The standard errors returned for extrapolated expectation values (``stds`` and
