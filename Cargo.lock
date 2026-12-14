@@ -268,7 +268,7 @@ dependencies = [
 
 [[package]]
 name = "qiskit_mitigation_slc_accelerate"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "nalgebra",
  "num-complex",
