@@ -15,7 +15,7 @@
 from __future__ import annotations
 
 import warnings
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from typing import TYPE_CHECKING, Literal
 
 from qiskit import QuantumCircuit
@@ -25,7 +25,6 @@ from qiskit.quantum_info import SparsePauliOp
 from samplomatic.quantum_program import QuantumProgramResult
 from samplomatic.utils import find_unique_box_instructions
 
-from qiskit_mitigation.trex import TREX
 from qiskit_mitigation.utils.meas_qubits import derive_meas_qubits
 
 if TYPE_CHECKING:
@@ -46,6 +45,7 @@ def load_tasks_from_result(
     """
     from qiskit_mitigation.mitigation_task import MitigationTask
     from qiskit_mitigation.pec import PEC
+    from qiskit_mitigation.trex import TREX
     from qiskit_mitigation.zne.gate_folding import GateFolding
     from qiskit_mitigation.zne.pea import PEA
 
@@ -102,11 +102,14 @@ def load_tasks_from_result(
 def find_combined_unique_layers(
     circuits: list[QuantumCircuit],
     mitigation_types: list[MitigationTask] | None = None,
-    custom_boxing_options: dict | list[dict] | None = None,
+    custom_boxing_options: dict
+    | Callable[[QuantumCircuit], QuantumCircuit]
+    | list[dict | Callable[[QuantumCircuit], QuantumCircuit]]
+    | None = None,
     box_types: Literal["gates", "measurement", "all"] = "all",
     observables: Sequence[ObservablesArray | Sequence[SparsePauliOp]] | None = None,
     trex: bool = False,
-    trex_custom_boxing_options: dict | None = None,
+    trex_custom_boxing_options: dict | Callable[[QuantumCircuit], QuantumCircuit] | None = None,
 ) -> list[CircuitInstruction]:
     """Return the unique boxed layers found across the given circuits using the given boxing options.
 
@@ -126,7 +129,8 @@ def find_combined_unique_layers(
         mitigation_types: List of initiated mitigation classes that the circuits will be mitigated with. Each mitigation method might enforce boxing options that will affect the unique layers.
             If given, the list must be the same length as ``circuits``.
         custom_boxing_options: The custom boxing options that will be used by :meth:`~samplomatic.transpiler.generate_boxing_pass_manager` function to find the unique layers.
-            If a single dict is given, the same custom boxing option will be used for all tasks. If ``None`` is given, the default boxing option will be used.
+            If a single dict is given, the same custom boxing option will be used for all tasks. If a callable that receives a circuit and returns a boxed circuit (for example ``pass_manager.run``) is given, it is used to box the circuits instead.
+            If ``None`` is given, the default boxing option will be used.
         box_types: Can be either ``"gates"``, ``"measurement"`` or ``"all"``, corresponding to filter boxes with only gate layers, only measurement layers or all layers, respectively.
         observables: If given, one entry (an observables array or a sequence of observables) per
             circuit. The layers are then found for circuits whose measurements are trimmed to the
@@ -161,7 +165,7 @@ def find_combined_unique_layers(
         ValueError: If ``observables`` is given and, for some circuit, no qubit is active or
             observed.
         ValueError: If the boxing options contradict the options required by the mitigation
-            methods or by TREX, or the boxing pass manager fails to run.
+            methods or by TREX, or the custom boxing function fails to run.
     """
     from qiskit_mitigation.mitigation_task import MitigationTask
 
@@ -191,16 +195,18 @@ def find_combined_unique_layers(
             stacklevel=2,
         )
 
-    boxing_options_list: list[dict | None]
+    boxing_options_list: list[dict | Callable[[QuantumCircuit], QuantumCircuit] | None]
     if custom_boxing_options is None:
         boxing_options_list = [None] * len(circuits)
-    elif isinstance(custom_boxing_options, dict):
-        boxing_options_list = [custom_boxing_options] * len(circuits)
-    else:
+    elif isinstance(custom_boxing_options, list):
         boxing_options_list = list(custom_boxing_options)
+    else:
+        boxing_options_list = [custom_boxing_options] * len(circuits)
 
     # The TREX options are added before the measured qubits are derived, as ``prepare`` does
     if trex:
+        from qiskit_mitigation.trex import TREX
+
         boxing_options_list = [
             TREX._edit_boxing_options(options) for options in boxing_options_list
         ]

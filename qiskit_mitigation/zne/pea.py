@@ -93,7 +93,7 @@ class PEA(MitigationTask):
     def _box_circuit(
         cls,
         circuit: QuantumCircuit,
-        boxing_options: dict | None,
+        boxing_options: dict | Callable[[QuantumCircuit], QuantumCircuit] | None,
         meas_qubits: Sequence[int] | None = None,
     ) -> QuantumCircuit:
         """Group the operations in the given ``circuit`` into boxes.
@@ -107,6 +107,8 @@ class PEA(MitigationTask):
         Args:
             circuit: The circuit to group into boxes.
             boxing_options: Dictionary of boxing options. If ``None``, default boxing options are used.
+                If a callable is given, it is called on the circuit and must return the boxed
+                circuit, and the options are not enforced.
             meas_qubits: Circuit qubit indices to measure. Forwarded to the base implementation.
                 If ``None``, all qubits are measured.
 
@@ -119,8 +121,10 @@ class PEA(MitigationTask):
                 ``boxing_options["enable_gates"]`` is False,
                 ``boxing_options["inject_noise_targets"]`` not in ["gates", "all"],
                 ``boxing_options["inject_noise_strategy"]`` is "no_modification".
-            ValueError: If the boxing pass manager fails to run.
+            ValueError: If the boxing function fails to run.
         """
+        if boxing_options is not None and not isinstance(boxing_options, dict):
+            return super()._box_circuit(circuit, boxing_options, meas_qubits)
         if boxing_options is None:
             boxing_options = {}
         # Force PEA related options
@@ -149,7 +153,7 @@ class PEA(MitigationTask):
         circuit: QuantumCircuit,
         observables: ObservablesArray | Sequence[SparsePauliOp],
         parameters: np.ndarray | None,
-        custom_boxing_options: dict | None = None,
+        custom_boxing_options: dict | Callable[[QuantumCircuit], QuantumCircuit] | None = None,
         shots_per_randomization: int = 64,
         num_randomizations: int = 128,
         broadcast_obs_and_params: bool = False,
@@ -185,6 +189,19 @@ class PEA(MitigationTask):
             observables: The observables to calculate their expectation values.
             parameters: The parameters of a parametric circuit.
             custom_boxing_options: The custom boxing options that will be used by :meth:`~samplomatic.transpiler.generate_boxing_pass_manager` function.
+                Alternatively, a callable that receives a :class:`~qiskit.circuit.QuantumCircuit` and
+                returns a :class:`~qiskit.circuit.QuantumCircuit` can be given, for example
+                ``pass_manager.run`` of a :class:`~qiskit.transpiler.PassManager`. In this case, it
+                replaces the boxing that is done with
+                :meth:`~samplomatic.transpiler.generate_boxing_pass_manager`, and the PEA boxing options
+                are not enforced. The returned circuit must be a **boxed circuit**: its operations must be
+                grouped into annotated boxes, as :meth:`~samplomatic.transpiler.generate_boxing_pass_manager`
+                does.
+
+                .. warning::
+                    Use with caution. The annotations of the boxes define important details of the way
+                    the final executed circuit is created, so the boxes produced by a custom boxing
+                    function must be consistent with the mitigation method and the rest of the workflow.
             shots_per_randomization: The number of shots per randomization.
             num_randomizations: The number of randomizations.
             broadcast_obs_and_params: Whether to broadcast observables and parameters.

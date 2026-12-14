@@ -15,7 +15,7 @@
 from __future__ import annotations
 
 import warnings
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from typing import Any
 
 import numpy as np
@@ -30,6 +30,8 @@ from qiskit.quantum_info import (
 from samplomatic import build
 from samplomatic.quantum_program import QuantumProgram, QuantumProgramResult, SamplexItem
 from samplomatic.transpiler import generate_boxing_pass_manager
+
+from qiskit_mitigation.utils.custom_boxing import _run_custom_boxing
 
 
 class TREX:
@@ -52,21 +54,27 @@ class TREX:
         self._program_item_index = None
 
     @staticmethod
-    def _edit_boxing_options(boxing_options: dict | None) -> dict:
+    def _edit_boxing_options(
+        boxing_options: dict | Callable[[QuantumCircuit], QuantumCircuit] | None,
+    ) -> dict | Callable[[QuantumCircuit], QuantumCircuit]:
         """Add the boxing options that a task needs in order to use TREX.
 
         Measurements are enabled and annotated for all qubits. The given dict is not modified.
+        A callable is returned unchanged, since it replaces the boxing options and cannot be edited.
 
         Args:
             boxing_options: The boxing options of a mitigation task. If ``None``, the TREX
                 boxing options only are returned.
 
         Returns:
-            A new dict with the boxing options, including the options required by TREX.
+            A new dict with the boxing options, including the options required by TREX, or the
+            given custom boxing function.
 
         Raises:
             ValueError: If ``boxing_options["enable_measures"]`` is ``False``.
         """
+        if boxing_options is not None and not isinstance(boxing_options, dict):
+            return boxing_options
         if boxing_options is None:
             return {"enable_measures": True, "measure_annotations": "all"}
         edited_boxing_options = boxing_options.copy()
@@ -112,7 +120,7 @@ class TREX:
         self,
         num_randomizations: int,
         quantum_program: QuantumProgram,
-        custom_boxing_options: dict | None = None,
+        custom_boxing_options: dict | Callable[[QuantumCircuit], QuantumCircuit] | None = None,
     ) -> QuantumProgram:
         """Adds a TREX calibration item to the quantum program.
 
@@ -132,6 +140,10 @@ class TREX:
             num_randomizations: Number of randomizations for the TREX calibration.
             quantum_program: The quantum program to add an item for.
             custom_boxing_options: The custom boxing options that will be used by :meth:`~samplomatic.transpiler.generate_boxing_pass_manager` function.
+                Alternatively, a callable that receives a :class:`~qiskit.circuit.QuantumCircuit` and
+                returns a boxed :class:`~qiskit.circuit.QuantumCircuit` can be given, for example
+                ``pass_manager.run``. In this case, it is used to box the calibration circuit
+                instead, and the boxing options are not used.
 
         Returns:
             The input :class:`~.QuantumProgram` instance with added TREX calibration item.
@@ -217,7 +229,7 @@ class TREX:
     def _box_circuit(
         cls,
         circuit: QuantumCircuit,
-        boxing_options: dict | None,
+        boxing_options: dict | Callable[[QuantumCircuit], QuantumCircuit] | None,
         disable_measure_noise_injection: bool = False,
     ) -> QuantumCircuit:
         """Group the operations in the given ``circuit`` into boxes.
@@ -228,7 +240,9 @@ class TREX:
         Args:
             circuit: The circuit to group into boxes.
             boxing_options: Dictionary of :meth:`~samplomatic.transpiler.generate_boxing_pass_manager` options.
-                If ``None``, default trex boxing options are used.
+                If ``None``, default trex boxing options are used. If a callable is given, it is
+                called on the circuit and must return the boxed circuit, and the boxing options are
+                not used.
             disable_measure_noise_injection: If ``True`` and ``inject_noise_targets`` is ``"all"`` or
                 ``"measures"``, it is replaced with ``"none"``. The calibration item is built
                 without noise maps, so its measurements must not inject noise.
@@ -239,8 +253,12 @@ class TREX:
         Raises:
             ValueError: If ``boxing_options["enable_measures"]`` is False.
             ValueError: If ``boxing_options["measure_annotations"]`` is not `twirl`.
-            ValueError: If the boxing pass manager fails to run.
+            ValueError: If the boxing function fails to run.
+            TypeError: If ``boxing_options`` is not a dict, ``None`` or a callable, or the callable
+                does not return a :class:`~qiskit.circuit.QuantumCircuit`.
         """
+        if boxing_options is not None and not isinstance(boxing_options, dict):
+            return _run_custom_boxing(circuit, boxing_options)
         if boxing_options is None:
             boxing_options = {}
         edited_boxing_options = boxing_options.copy()
@@ -269,7 +287,7 @@ class TREX:
     def _prepare_calibration_circuit(
         self,
         num_qubits: int,
-        custom_boxing_options: dict | None = None,
+        custom_boxing_options: dict | Callable[[QuantumCircuit], QuantumCircuit] | None = None,
         meas_qubits: Sequence[int] | None = None,
         disable_measure_noise_injection: bool = False,
     ) -> QuantumCircuit:
@@ -282,6 +300,8 @@ class TREX:
         Args:
             num_qubits: The number of qubits of the calibration circuit.
             custom_boxing_options: The custom boxing options that will be used by :meth:`~samplomatic.transpiler.generate_boxing_pass_manager` function.
+                If a callable is given, it is called on the circuit and must return the boxed
+                circuit, and the boxing options are not used.
             meas_qubits: The qubits to measure. Bits of the other qubits are not written. If
                 ``None``, all the ``num_qubits`` qubits are measured.
             disable_measure_noise_injection: Whether to disable noise injection in the measurement

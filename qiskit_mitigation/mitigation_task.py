@@ -41,6 +41,7 @@ from samplomatic.transpiler import generate_boxing_pass_manager
 from samplomatic.utils import find_unique_box_instructions, get_annotation, undress_box
 
 from qiskit_mitigation.trex import TREX
+from qiskit_mitigation.utils.custom_boxing import _run_custom_boxing
 from qiskit_mitigation.utils.expectation_values import (
     _compute_single_term_exp_val_with_twirl_variance,
     executor_expectation_values,
@@ -112,7 +113,7 @@ class MitigationTask:
         self.meas_bases: list[Pauli] | None = None
         self.meas_qubits: list[int] | None = None
         self.circuit_num_qubits: int | None = None
-        self.custom_boxing_options: dict = None
+        self.custom_boxing_options: dict | Callable[[QuantumCircuit], QuantumCircuit] = None
         self.shots_per_randomization: int = None
         self.num_randomizations: int = None
         self.trex: TREX | None = None
@@ -122,7 +123,7 @@ class MitigationTask:
     def _box_circuit(
         cls,
         circuit: QuantumCircuit,
-        boxing_options: dict | None,
+        boxing_options: dict | Callable[[QuantumCircuit], QuantumCircuit] | None,
         meas_qubits: Sequence[int] | None = None,
     ) -> QuantumCircuit:
         """Group the operations in the given ``circuit`` into boxes.
@@ -136,7 +137,8 @@ class MitigationTask:
         Args:
             circuit: The circuit to group into boxes.
             boxing_options: Dictionary of :meth:`~samplomatic.transpiler.generate_boxing_pass_manager` options.
-                If ``None``, default boxing options are used.
+                If ``None``, default boxing options are used. If a callable is given, it is called
+                on the circuit and must return the boxed circuit, and the boxing options are not used.
             meas_qubits: Circuit qubit indices to measure. Only these qubits get a classical bit in
                 the ``_meas`` register. The caller is responsible for the set being sufficient (see
                 :func:`~qiskit_mitigation.utils.meas_qubits.derive_meas_qubits`). If ``None``, all
@@ -147,21 +149,32 @@ class MitigationTask:
 
         Raises:
             ValueError: If ``boxing_options["enable_measures"]`` is False.
-            ValueError: If the boxing pass manager fails to run.
+            ValueError: If the boxing function fails to run.
+            TypeError: If ``boxing_options`` is not a dict, ``None`` or a callable, or the callable
+                does not return a :class:`~qiskit.circuit.QuantumCircuit`.
         """
-        if boxing_options is None:
-            boxing_options = {}
-        edited_boxing_options = boxing_options.copy()
-        if "enable_measures" not in edited_boxing_options:
-            edited_boxing_options["enable_measures"] = True
-            edited_boxing_options["measure_annotations"] = "change_basis"
-        elif not edited_boxing_options["enable_measures"]:
-            raise ValueError('boxing_options["enable_measures"] may not be False.')
-        if (
-            "measure_annotations" in edited_boxing_options
-            and edited_boxing_options["measure_annotations"] == "twirl"
-        ):
-            edited_boxing_options["measure_annotations"] = "all"
+        if boxing_options is not None and not isinstance(boxing_options, dict):
+            boxing_logic = boxing_options
+        else:
+            if boxing_options is None:
+                boxing_options = {}
+            edited_boxing_options = boxing_options.copy()
+            if "enable_measures" not in edited_boxing_options:
+                edited_boxing_options["enable_measures"] = True
+                edited_boxing_options["measure_annotations"] = "change_basis"
+            elif not edited_boxing_options["enable_measures"]:
+                raise ValueError('boxing_options["enable_measures"] may not be False.')
+            if (
+                "measure_annotations" in edited_boxing_options
+                and edited_boxing_options["measure_annotations"] == "twirl"
+            ):
+                edited_boxing_options["measure_annotations"] = "all"
+            try:
+                boxing_logic = generate_boxing_pass_manager(**edited_boxing_options).run
+            except Exception as ex:
+                raise ValueError(
+                    f"Failed to generate boxing pass manager with the following error, {ex}"
+                ) from ex
 
         # Determine which qubits to measure
         if meas_qubits is None:
@@ -178,14 +191,9 @@ class MitigationTask:
         circuit.barrier()
         circuit.measure(qubits_to_measure, creg)
 
-        try:
-            boxing_pm = generate_boxing_pass_manager(**edited_boxing_options)
-        except Exception as ex:
-            raise ValueError(
-                f"Failed to generate boxing pass manager with the following error, {ex}"
-            ) from ex
-        boxed_circuit = boxing_pm.run(circuit)
-        return boxed_circuit
+        if isinstance(boxing_options, dict):
+            return boxing_logic(circuit)
+        return _run_custom_boxing(circuit, boxing_logic)
 
     @classmethod
     def _run_post_boxing_logic(
@@ -510,7 +518,7 @@ class MitigationTask:
         circuit: QuantumCircuit,
         observables: ObservablesArray | Sequence[SparsePauliOp],
         parameters: np.ndarray | BindingsArray | None,
-        custom_boxing_options: dict | None,
+        custom_boxing_options: dict | Callable[[QuantumCircuit], QuantumCircuit] | None,
         shots_per_randomization: int,
         num_randomizations: int,
         broadcast_obs_and_params: bool,
@@ -570,9 +578,12 @@ class MitigationTask:
                 "shots_per_randomization must be equal to number of shots of the quantum program."
             )
 
-        custom_boxing_options = (
-            {} if custom_boxing_options is None else copy.deepcopy(custom_boxing_options)
-        )
+        # A custom boxing function is kept as given, so that passing the same function again
+        # lets the saved boxed circuit be reused (see ``_get_saved_boxed_circuit``).
+        if custom_boxing_options is None:
+            custom_boxing_options = {}
+        elif isinstance(custom_boxing_options, dict):
+            custom_boxing_options = copy.deepcopy(custom_boxing_options)
         self.custom_boxing_options = custom_boxing_options
         self.num_randomizations = num_randomizations
         self.shots_per_randomization = shots_per_randomization
@@ -641,7 +652,7 @@ class MitigationTask:
     def _get_saved_boxed_circuit(
         self,
         circuit: QuantumCircuit,
-        custom_boxing_options: dict | None,
+        custom_boxing_options: dict | Callable[[QuantumCircuit], QuantumCircuit] | None,
         observables: ObservablesArray | Sequence[SparsePauliOp] | None = None,
     ) -> QuantumCircuit | None:
         """Return the boxed circuit saved in the instance if it can be used instead of boxing ``circuit`` again.
@@ -709,7 +720,7 @@ class MitigationTask:
     def find_unique_layers(
         self,
         circuit: QuantumCircuit,
-        custom_boxing_options: dict | None = None,
+        custom_boxing_options: dict | Callable[[QuantumCircuit], QuantumCircuit] | None = None,
         box_types: Literal["gates", "measurement", "all"] = "all",
         observables: ObservablesArray | Sequence[SparsePauliOp] | None = None,
         trex: bool | None = None,
@@ -752,9 +763,10 @@ class MitigationTask:
         if observables is None and (trex is None or trex == (self.trex is not None)):
             boxed_circuit = self._get_saved_boxed_circuit(circuit, custom_boxing_options)
         if boxed_circuit is None:
-            custom_boxing_options = (
-                {} if custom_boxing_options is None else copy.deepcopy(custom_boxing_options)
-            )
+            if custom_boxing_options is None:
+                custom_boxing_options = {}
+            elif isinstance(custom_boxing_options, dict):
+                custom_boxing_options = copy.deepcopy(custom_boxing_options)
             if trex or (trex is None and self.trex is not None):
                 custom_boxing_options = TREX._edit_boxing_options(custom_boxing_options)
             prepared_circuit = circuit.remove_final_measurements(inplace=False)
@@ -780,7 +792,7 @@ class MitigationTask:
         circuit: QuantumCircuit,
         observables: ObservablesArray | Sequence[SparsePauliOp],
         parameters: np.ndarray | BindingsArray | None,
-        custom_boxing_options: dict | None = None,
+        custom_boxing_options: dict | Callable[[QuantumCircuit], QuantumCircuit] | None = None,
         shots_per_randomization: int = 64,
         num_randomizations: int = 128,
         broadcast_obs_and_params: bool = False,
@@ -811,6 +823,19 @@ class MitigationTask:
             observables: The observables to calculate their expectation values.
             parameters: The parameters of a parametric circuit.
             custom_boxing_options: The custom boxing options that will be used by :meth:`~samplomatic.transpiler.generate_boxing_pass_manager` function.
+                Alternatively, a callable that receives a :class:`~qiskit.circuit.QuantumCircuit` and
+                returns a :class:`~qiskit.circuit.QuantumCircuit` can be given, for example
+                ``pass_manager.run`` of a :class:`~qiskit.transpiler.PassManager`. In this case, it
+                replaces the boxing that is done with
+                :meth:`~samplomatic.transpiler.generate_boxing_pass_manager`, and the boxing options
+                are not used. The returned circuit must be a **boxed circuit**: its operations must be
+                grouped into annotated boxes, as :meth:`~samplomatic.transpiler.generate_boxing_pass_manager`
+                does.
+
+                .. warning::
+                    Use with caution. The annotations of the boxes define important details of the way
+                    the final executed circuit is created, so the boxes produced by a custom boxing
+                    function must be consistent with the mitigation method and the rest of the workflow.
             shots_per_randomization: The number of shots per randomization.
             num_randomizations: The number of randomizations.
             broadcast_obs_and_params: Whether to broadcast observables and parameters.

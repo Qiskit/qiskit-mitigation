@@ -39,6 +39,7 @@ from qiskit_mitigation.postselection.post_selector import PostSelector
 from qiskit_mitigation.trex import TREX
 from samplomatic import build
 from samplomatic.quantum_program import QuantumProgram, QuantumProgramResult
+from samplomatic.transpiler import generate_boxing_pass_manager
 from samplomatic.utils import find_unique_box_instructions
 
 from .trim_helpers import TrimMeasurementsTestsMixin, eigenstate_circuit, prepare_task
@@ -258,6 +259,88 @@ class TestBoxCircuit(unittest.TestCase):
     def test_raises_when_enable_measures_is_false(self):
         with self.assertRaises(ValueError):
             self.task._box_circuit(_simple_circuit(), {"enable_measures": False})
+
+    def test_pass_manager_is_used_for_boxing(self):
+        """A ``PassManager`` replaces the one generated from the boxing options."""
+        pass_manager = generate_boxing_pass_manager(
+            enable_gates=True, enable_measures=True, measure_annotations="change_basis"
+        )
+        with patch("qiskit_mitigation.mitigation_task.generate_boxing_pass_manager") as mock_gen:
+            boxed = self.task._box_circuit(_simple_circuit(), pass_manager.run)
+        mock_gen.assert_not_called()
+        self.assertTrue(any(inst.operation.name == "box" for inst in boxed.data))
+        self.assertIn("_meas", [r.name for r in boxed.cregs])
+
+    def test_pass_manager_ignores_boxing_options_and_is_not_validated(self):
+        """Boxing options are not used when a ``PassManager`` is given, so their checks do not apply."""
+        pass_manager = generate_boxing_pass_manager(enable_gates=True, enable_measures=True)
+        boxed = self.task._box_circuit(_simple_circuit(), pass_manager.run)
+        self.assertIsInstance(boxed, QuantumCircuit)
+
+    def test_pass_manager_output_matches_equivalent_options(self):
+        """A ``PassManager`` built with the same options as a dict gives the same boxed circuit."""
+        options = {"enable_measures": True, "measure_annotations": "change_basis"}
+        from_dict = self.task._box_circuit(_simple_circuit(), dict(options))
+        from_pass_manager = self.task._box_circuit(
+            _simple_circuit(), generate_boxing_pass_manager(**options).run
+        )
+        self.assertEqual(
+            [inst.operation.name for inst in from_dict.data],
+            [inst.operation.name for inst in from_pass_manager.data],
+        )
+
+    def test_prepare_uses_pass_manager_end_to_end(self):
+        """``prepare`` with a ``PassManager`` builds a quantum program."""
+        pass_manager = generate_boxing_pass_manager(
+            enable_gates=True, enable_measures=True, measure_annotations="change_basis"
+        )
+        task = MitigationTask()
+        program = task.prepare(
+            _simple_circuit(),
+            SparsePauliOp("ZZ"),
+            None,
+            custom_boxing_options=pass_manager.run,
+            shots_per_randomization=8,
+            num_randomizations=2,
+        )
+        self.assertIsInstance(program, QuantumProgram)
+        self.assertEqual(task.custom_boxing_options, pass_manager.run)
+        self.assertTrue(any(inst.operation.name == "box" for inst in task.boxed_circuit.data))
+
+    def test_custom_boxing_function_is_used_for_boxing(self):
+        """A plain function that receives and returns a circuit can box the circuit."""
+        pass_manager = generate_boxing_pass_manager(enable_gates=True, enable_measures=True)
+        calls = []
+
+        def box(circuit):
+            calls.append(circuit)
+            return pass_manager.run(circuit)
+
+        boxed = self.task._box_circuit(_simple_circuit(), box)
+        self.assertEqual(len(calls), 1)
+        self.assertIn("_meas", [r.name for r in calls[0].cregs])
+        self.assertTrue(any(inst.operation.name == "box" for inst in boxed.data))
+
+    def test_custom_boxing_function_must_be_callable(self):
+        """A non-callable that is not a dict, such as a ``PassManager``, must raise ``TypeError``."""
+        pass_manager = generate_boxing_pass_manager(enable_measures=True)
+        for invalid in (pass_manager, "pm", 123, [], (1,)):
+            with self.subTest(invalid=invalid), self.assertRaises(TypeError):
+                self.task._box_circuit(_simple_circuit(), invalid)
+
+    def test_custom_boxing_function_must_return_circuit(self):
+        """A custom boxing function that does not return a circuit must raise ``TypeError``."""
+        with self.assertRaisesRegex(TypeError, "must return a boxed QuantumCircuit"):
+            self.task._box_circuit(_simple_circuit(), lambda circuit: None)
+
+    def test_custom_boxing_function_failure_raises_value_error(self):
+        """An exception raised by a custom boxing function must be wrapped in ``ValueError``."""
+
+        def failing(circuit):
+            raise RuntimeError("boom")
+
+        with self.assertRaisesRegex(ValueError, "boom"):
+            self.task._box_circuit(_simple_circuit(), failing)
 
     def test_existing_measurements_removed_before_boxing(self):
         """A circuit with pre-existing measurements should not cause double-measure issues."""
@@ -1114,6 +1197,15 @@ class TestFindUniqueLayers(unittest.TestCase):
         task.trex = TREX()
         self.assertEqual(task.find_unique_layers(qc), task.find_unique_layers(qc, trex=True))
         self.assertEqual(without_trex, task.find_unique_layers(qc, trex=False))
+
+    def test_callable_custom_boxing_options(self):
+        """A callable ``custom_boxing_options`` is used to box the circuit as given."""
+        qc = _simple_circuit()
+        qc.measure_all()
+        task = MitigationTask()
+        pass_manager = generate_boxing_pass_manager(enable_gates=True, enable_measures=True)
+        layers = task.find_unique_layers(qc, custom_boxing_options=pass_manager.run)
+        self.assertTrue(len(layers) > 0)
 
     def test_box_types_filter(self):
         """``box_types`` must filter the returned layers by their type."""

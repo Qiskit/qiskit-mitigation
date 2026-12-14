@@ -71,6 +71,7 @@ lint = [
 notebook-dependencies = [
     "qiskit-mitigation",
     "qiskit-ibm-runtime>=0.51.0",
+    "qiskit-paulice>=0.3",
 ]
 docs = [
     "qiskit-mitigation[notebook-dependencies]",
