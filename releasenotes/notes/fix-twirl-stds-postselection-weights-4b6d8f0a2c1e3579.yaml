@@ -1,8 +1,0 @@
----
-fixes:
-  - |
-    Fixed the standard errors estimated from the spread between randomizations (``twirl_stds``,
-    ``stds_twirl_noise_factors`` and the extrapolated ``stds`` of :class:`.GateFolding` and
-    :class:`.PEA`) when post-selection keeps a different number of shots in each randomization.
-    Each randomization is now weighted by its number of kept shots, as it is in the expectation
-    value.

@@ -1,6 +1,0 @@
----
-fixes:
-  - |
-    Fixed the ``twirl_stds`` field returned by :class:`.MitigationTask` and :class:`.PEC`, which
-    slightly underestimated the standard error and, with post-selection, counted randomizations
-    whose shots were all discarded.
