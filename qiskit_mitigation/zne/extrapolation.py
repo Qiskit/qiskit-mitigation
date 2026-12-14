@@ -86,16 +86,24 @@ def _process_extrapolated_expectation_values(
     ``fallback`` in ``extrapolator`` to add the lowest-noise measured value as a candidate, so it
     is selected when the fitted models fail.
 
-    The standard errors reported for the extrapolated values are first-order estimates
-    propagated from the fit covariance. For details see the confidence and prediction intervals
+    The standard errors reported for the extrapolated values are the statistical errors of the
+    inputs propagated to first order through the fit: the fit is weighted by
+    ``noise_scaled_standard_errors`` and its covariance is used unscaled
+    (``absolute_sigma=True`` in :func:`scipy.optimize.curve_fit`). They are therefore meaningful
+    only if ``noise_scaled_standard_errors`` are standard errors of the mean (not per-shot
+    standard deviations), they stay finite when a model has as many parameters as there are noise
+    factors, and they do not grow when a model fits the data badly. If no input standard error is
+    positive and finite the fit is unweighted and the covariance is scaled by the fit residuals
+    instead, which is undefined (NaN) for an exactly determined fit. For details see the confidence and prediction intervals
     section of this kapteyn tutorial, `link
     <https://www.astro.rug.nl/software/kapteyn/kmpfittutorial.html#confidence-and-prediction-intervals>`_.
 
     Args:
         noise_scaled_exp_vals: Noise amplified expectation value result for a single observable
             term. The scaled exp vals is a 1D array with the same length as ``zne_noise_factors``.
-        noise_scaled_standard_errors: Standard deviations of the Noise amplified results. Have the
-            same shape as ``noise_scaled_exp_vals``.
+        noise_scaled_standard_errors: Standard errors of the mean of the noise amplified results
+            (the statistical uncertainty of each entry of ``noise_scaled_exp_vals``, not the
+            per-shot standard deviation). Have the same shape as ``noise_scaled_exp_vals``.
         observable_term: The observable term to calculate expectation values for. The observable
             term determine the ideal-value range used to judge extrapolation validity.
         zne_noise_factors: The noise factors used to amplify the noise.
@@ -121,7 +129,7 @@ def _process_extrapolated_expectation_values(
     Returns:
         A tuple ``(zero_noise_exp_val, zero_noise_std, extrapolator, extrap_exp_vals,
         extrap_stds)``, where ``zero_noise_exp_val`` is the expectation value evaluated at zero
-        noise extrapolation point, ``zero_noise_std`` is the standard deviation of the zero noise
+        noise extrapolation point, ``zero_noise_std`` is the standard error of the zero noise
         extrapolation point. ``extrapolator`` is the valid extrapolation method selected.
         ``extrap_exp_vals`` and ``extrap_stds`` are the results from all extrapolation
         methods for all ``extrapolated_noise_factors``, including the invalid extrapolation methods.
@@ -189,7 +197,8 @@ def _fit_extrapolation_models(
 
     Args:
         values: Expectation values used for the extrapolation.
-        standard_error: Standard errors of the expectation values.
+        standard_error: Standard errors of the mean of the expectation values. Used as absolute
+            uncertainties: they weight the fit and set the scale of the returned errors.
         zne_noise_factors: Amplification factors used for fitting the noise.
         models: Models to use for fitting.
         extrapolated_noise_factor: Points to extrapolate to.
@@ -364,7 +373,19 @@ def _extrapolate(
         # evaluate_model_with_stderr will calculate the target EVs and variance estimates
         with warnings.catch_warnings():
             warnings.simplefilter("ignore")
-            popt, pcov = curve_fit(func, x, y, p0=p0, sigma=fit_stds, bounds=bounds)
+            # With standard errors available the covariance is taken at face value
+            # (``absolute_sigma=True``): the reported error is the statistical error propagated
+            # from the inputs, and it is finite even when the fit is exactly determined. Without
+            # them the fit is unweighted and the covariance is scaled by the residuals instead.
+            popt, pcov = curve_fit(
+                func,
+                x,
+                y,
+                p0=p0,
+                sigma=fit_stds,
+                absolute_sigma=fit_stds is not None,
+                bounds=bounds,
+            )
             return _evaluate_model_with_stderr(func, popt, pcov, x_eval)
     except Exception:  # pylint: disable=broad-except
         return np.full(x_eval.shape, np.nan), np.full(x_eval.shape, np.nan)

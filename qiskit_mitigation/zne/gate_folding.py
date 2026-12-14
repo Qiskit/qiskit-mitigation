@@ -721,7 +721,7 @@ class GateFolding(MitigationTask):
                 )
 
                 noise_scaled_exp_vals = []
-                noise_scaled_ensemble_std = []
+                noise_scaled_std_errors = []
                 for noise_factor_index in range(len(noise_factors)):
                     noise_factor_data = noise_amplified_data[noise_factor_index]
                     if len(noise_factor_data.shape) == 5:
@@ -739,7 +739,15 @@ class GateFolding(MitigationTask):
                         _compute_single_term_exp_val_with_twirl_variance(observable_term, datum)
                     )
                     noise_scaled_exp_vals.append(term_exp_val)
-                    noise_scaled_ensemble_std.append(np.sqrt(term_ensemble_variance))
+                    # Standard error of the mean at this noise factor, used as the absolute
+                    # uncertainty of the fit. The spread between randomizations captures both shot
+                    # noise and the randomization-to-randomization variation; with a single
+                    # randomization only the shot noise is available.
+                    if num_randomizations > 1:
+                        term_std_error = np.sqrt(term_twirl_variance / (num_randomizations - 1))
+                    else:
+                        term_std_error = np.sqrt(term_ensemble_variance / total_shots)
+                    noise_scaled_std_errors.append(term_std_error)
 
                     noise_factors_exp_vals[(*bcast_index, noise_factor_index)] += (
                         coeff * term_exp_val * term_scale_factor
@@ -759,7 +767,7 @@ class GateFolding(MitigationTask):
                     extrap_stds,
                 ) = _process_extrapolated_expectation_values(
                     noise_scaled_exp_vals,
-                    noise_scaled_ensemble_std,
+                    noise_scaled_std_errors,
                     observable_term,
                     noise_factors,
                     extrapolator,

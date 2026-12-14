@@ -298,6 +298,89 @@ class TestExtrapolate(unittest.TestCase):
         np.testing.assert_allclose(values, [2.0])
         self.assertTrue(np.all(np.isfinite(stderrs)))
 
+    @data(
+        ("linear", [1.0, 3.0]),
+        ("exponential", [1.0, 2.0]),
+        ("polynomial_degree_2", [1.0, 2.0, 3.0]),
+    )
+    @unpack
+    def test_exactly_determined_fit_has_finite_stderr(self, name, factors):
+        """A weighted fit with as many noise factors as parameters still reports a finite error."""
+        x = np.array(factors)
+        y = 0.9 * np.exp(-0.25 * x)
+        std_errors = np.full(x.size, 0.01)
+        values, stderrs = _extrapolate(name, x, y, std_errors, std_errors, np.array([0.0]), 0)
+        self.assertTrue(np.all(np.isfinite(values)))
+        self.assertTrue(np.all(np.isfinite(stderrs)))
+        self.assertTrue(np.all(stderrs > 0))
+
+    def test_exactly_determined_linear_stderr_matches_propagation(self):
+        """Two-point linear fit: the error at zero is the inputs' errors propagated by hand."""
+        x = np.array([1.0, 3.0])
+        y = np.array([0.8, 0.6])
+        std_errors = np.array([0.01, 0.02])
+        # intercept = (3 * y1 - y2) / 2
+        expected = np.sqrt((1.5 * std_errors[0]) ** 2 + (0.5 * std_errors[1]) ** 2)
+        _values, stderrs = _extrapolate("linear", x, y, std_errors, std_errors, np.array([0.0]), 0)
+        np.testing.assert_allclose(stderrs, [expected], rtol=1e-5)
+
+    @data("linear", "exponential")
+    def test_stderr_scales_with_input_standard_errors(self, name):
+        """The input standard errors are absolute: doubling them doubles the reported error."""
+        x = np.array([1.0, 3.0, 5.0])
+        y = 0.9 * np.exp(-0.25 * x) + np.array([0.004, -0.006, 0.003])
+        std_errors = np.array([0.01, 0.012, 0.015])
+        x_eval = np.array([0.0])
+        _v1, stderr_1 = _extrapolate(name, x, y, std_errors, std_errors, x_eval, 0)
+        _v2, stderr_2 = _extrapolate(name, x, y, 2 * std_errors, 2 * std_errors, x_eval, 0)
+        np.testing.assert_allclose(stderr_2, 2 * stderr_1, rtol=1e-4)
+
+    def test_stderr_does_not_depend_on_fit_residuals(self):
+        """With input standard errors the reported error ignores how well the model fits."""
+        x = np.array([1.0, 3.0, 5.0])
+        std_errors = np.full(3, 0.01)
+        x_eval = np.array([0.0])
+        on_line = 2.0 - 0.25 * x
+        off_line = on_line + np.array([0.05, -0.1, 0.05])
+        _v1, stderr_1 = _extrapolate("linear", x, on_line, std_errors, std_errors, x_eval, 0)
+        _v2, stderr_2 = _extrapolate("linear", x, off_line, std_errors, std_errors, x_eval, 0)
+        np.testing.assert_allclose(stderr_1, stderr_2, rtol=1e-6)
+
+    def test_unweighted_exactly_determined_fit_has_no_stderr(self):
+        """Without input standard errors an exactly determined fit has no error estimate."""
+        x = np.array([1.0, 3.0])
+        y = np.array([0.8, 0.6])
+        values, stderrs = _extrapolate("linear", x, y, np.zeros(2), None, np.array([0.0]), 0)
+        np.testing.assert_allclose(values, [0.9])
+        self.assertFalse(np.any(np.isfinite(stderrs)))
+
+    @data(
+        ("exponential", [1.0, 2.0]),
+        ("exponential", [1.0, 3.0, 5.0]),
+        ("exponential", [1.0, 1.5, 2.0, 3.0]),
+        ("linear", [1.0, 3.0]),
+    )
+    @unpack
+    def test_reported_stderr_covers_the_truth(self, name, factors):
+        """Seeded Monte Carlo: the reported error matches the scatter of the extrapolated value."""
+        rng = np.random.default_rng(1234)
+        x = np.array(factors)
+        mean = 0.9 * np.exp(-0.25 * x) if name == "exponential" else 0.9 - 0.1 * x
+        shots, trials = 8192, 400
+        estimates, reported = [], []
+        for _ in range(trials):
+            y = 2 * rng.binomial(shots, (1 + mean) / 2) / shots - 1
+            std_errors = np.sqrt((1 - y**2) / shots)
+            value, stderr = _extrapolate(name, x, y, std_errors, std_errors, np.array([0.0]), 0)
+            estimates.append(value[0])
+            reported.append(stderr[0])
+        estimates, reported = np.array(estimates), np.array(reported)
+        # the typical reported error equals the true scatter, and one sigma covers ~68%
+        np.testing.assert_allclose(np.median(reported), estimates.std(), rtol=0.15)
+        coverage = np.mean(np.abs(estimates - 0.9) < reported)
+        self.assertGreater(coverage, 0.60)
+        self.assertLess(coverage, 0.76)
+
     def test_fit_failure_returns_nan(self):
         """When the fit raises (here, fewer points than parameters), values/stderrs are NaN."""
         x_eval = np.array([0.0, 1.0])
