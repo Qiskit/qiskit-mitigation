@@ -111,9 +111,10 @@ class TestTREXInit(unittest.TestCase):
         self.assertIsNone(trex.noise_model)
 
     def test_program_item_index_is_none(self):
-        """``_program_item_index`` must be None immediately after construction."""
+        """``program_item_index`` must be None immediately after construction."""
         trex = TREX()
         self.assertIsNone(trex._program_item_index)
+        self.assertIsNone(trex.program_item_index)
 
 
 # ---------------------------------------------------------------------------

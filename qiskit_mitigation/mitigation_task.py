@@ -117,7 +117,15 @@ class MitigationTask:
         self.shots_per_randomization: int = None
         self.num_randomizations: int = None
         self.trex: TREX | None = None
-        self._program_item_index = None
+        self._program_item_index: int | None = None
+
+    @property
+    def program_item_index(self) -> int | None:
+        """The index of this task's first item in the quantum program.
+
+        ``None`` if the task has not been added to a quantum program yet.
+        """
+        return self._program_item_index
 
     @classmethod
     def _box_circuit(
@@ -606,6 +614,11 @@ class MitigationTask:
     ) -> tuple[QuantumProgramItemResult, PauliLindbladMap | np.ndarray | None]:
         """Extract data from ``results`` and ``measure_noise_data``."""
         if isinstance(results, QuantumProgramResult):
+            if self._program_item_index is None:
+                raise ValueError(
+                    "The program item index of the task is not set. Call ``prepare`` with a "
+                    "quantum program before extracting the task result from a program result."
+                )
             item_result = results[self._program_item_index]
             if self.trex is not None and measure_noise_data is None:
                 if self.trex.has_calibration_result():

@@ -1109,6 +1109,22 @@ class TestExtractItemData(unittest.TestCase):
 
         self.assertIsNone(noise_data)
 
+    def test_raises_when_program_item_index_none_and_full_result(self):
+        """A ``QuantumProgramResult`` input must raise if the program item index is not set."""
+        task = MitigationTask()
+
+        result = QuantumProgramResult({"_meas": np.zeros((2, 1, 4, 2), dtype=bool)})
+        with self.assertRaisesRegex(ValueError, "program item index"):
+            task._extract_item_data(result, None)
+
+    def test_item_result_allowed_when_program_item_index_none(self):
+        """A bare item result must not require the program item index."""
+        task = MitigationTask()
+
+        item_result = {"_meas": np.zeros((2, 1, 4, 2), dtype=bool)}
+        result, _ = task._extract_item_data(item_result, None)
+        self.assertIs(result, item_result)
+
 
 # ---------------------------------------------------------------------------
 # MitigationTask._add_data_to_passthrough_data - all branches
@@ -1553,10 +1569,11 @@ class TestCreateInstanceFromPassthroughData(unittest.TestCase):
         self.assertIsInstance(task, MitigationTask)
 
     def test_program_item_index_set(self):
-        """The ``_program_item_index`` must match the passthrough value."""
+        """The ``program_item_index`` must match the passthrough value."""
         passthrough = self._minimal_passthrough(program_item_index=7)
         task = MitigationTask.create_instance_from_passthrough_data(passthrough)
         self.assertEqual(task._program_item_index, 7)
+        self.assertEqual(task.program_item_index, 7)
 
     def test_raises_when_version_missing(self):
         """Missing 'version' must raise ValueError."""
