@@ -1,34 +1,13 @@
 ---
 fixes:
   - |
-    Fixed the standard errors reported by the zero-noise-extrapolation fits used by
-    :class:`.GateFolding` and :class:`.PEA`. The fit rescaled its covariance by the fit residuals,
-    so the reported error reflected how well the model happened to fit a handful of points rather
-    than the statistical uncertainty of the data: it was too small on average (one standard error
-    covered the true value about half of the time for a three-factor exponential fit) and
-    non-finite whenever a model had as many parameters as there were noise factors, for example an
-    exponential or linear fit with two noise factors.
-
-    The fit is now weighted by the standard error of the mean at each noise factor and uses it as
-    an absolute uncertainty. That standard error is estimated from the spread between
-    randomizations, which captures the randomization-to-randomization variation as well as the
-    shot noise, instead of from the shot noise alone. Shot noise is still used when only a single
-    randomization has shots, and randomizations whose shots were all discarded by post-selection
-    are not counted. The reported standard errors are the input errors propagated through the
-    fit; they are finite for exactly determined fits and no longer depend on the fit residuals.
+    Fixed the standard errors of the extrapolated expectation values (``stds`` and
+    ``stds_extrapolated``) returned by :class:`.GateFolding` and :class:`.PEA`. They previously
+    depended on how well the model fit the data, and were non-finite when a model had as many
+    parameters as there were noise factors. They are now the standard errors of the
+    noise-amplified expectation values, estimated from the spread between randomizations,
+    propagated through the fit. The extrapolator selection may change as a result.
   - |
     Fixed the ``stds_twirl_noise_factors`` field returned by :class:`.GateFolding` and
-    :class:`.PEA`. It is now the same standard error of the mean that is given to the fit. It was
-    previously slightly too small (the variance between randomizations was divided by the number
-    of randomizations instead of that number minus one), counted randomizations whose shots were
-    all discarded by post-selection, and was the per-shot standard deviation rather than a
-    standard error when there was a single randomization.
-upgrade:
-  - |
-    The standard errors returned for extrapolated expectation values (``stds`` and
-    ``stds_extrapolated``) change with the fix above: they are larger on average for
-    over-determined fits, finite for exactly determined fits, and the ``fallback`` model now
-    reports the standard error of the lowest-noise value estimated from the spread between
-    randomizations instead of from the shot noise alone. Extrapolated values are unchanged unless
-    the priority-ordered model selection, which rejects models with large or non-finite errors,
-    now picks a different model.
+    :class:`.PEA`, which underestimated the standard error and was the per-shot standard
+    deviation when there was a single randomization.
