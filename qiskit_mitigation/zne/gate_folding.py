@@ -756,7 +756,7 @@ class GateFolding(MitigationTask):
                 )
 
                 noise_scaled_exp_vals = []
-                noise_scaled_ensemble_std = []
+                noise_scaled_std_errors = []
                 for noise_factor_index in range(len(noise_factors)):
                     noise_factor_data = noise_amplified_data[noise_factor_index]
                     ps_mask = (
@@ -787,11 +787,26 @@ class GateFolding(MitigationTask):
                         )
                     )
                     noise_scaled_exp_vals.append(term_exp_val)
-                    term_shots = np.sum(mask) if mask is not None else total_shots
-                    term_std = (
-                        np.sqrt(term_ensemble_variance / term_shots) if term_shots > 0 else np.nan
-                    )
-                    noise_scaled_ensemble_std.append(term_std)
+                    if mask is not None:
+                        kept = np.broadcast_to(mask, datum.shape[:-1])
+                        term_shots = np.sum(kept)
+                        # Randomizations that kept at least one shot; the others are ignored
+                        # by the twirl variance.
+                        term_randomizations = int(np.count_nonzero(np.any(kept, axis=-1)))
+                    else:
+                        term_shots = total_shots
+                        term_randomizations = num_randomizations
+                    # Standard error of the mean at this noise factor, used as the absolute
+                    # uncertainty of the fit. The spread between randomizations captures both shot
+                    # noise and the randomization-to-randomization variation; when only a single
+                    # randomization has shots only the shot noise is available.
+                    if term_randomizations > 1:
+                        term_std_error = np.sqrt(term_twirl_variance / (term_randomizations - 1))
+                    elif term_shots > 0:
+                        term_std_error = np.sqrt(term_ensemble_variance / term_shots)
+                    else:
+                        term_std_error = np.nan
+                    noise_scaled_std_errors.append(term_std_error)
 
                     noise_factors_exp_vals[(*bcast_index, noise_factor_index)] += (
                         coeff * term_exp_val * term_scale_factor
@@ -816,7 +831,7 @@ class GateFolding(MitigationTask):
                     extrap_stds,
                 ) = _process_extrapolated_expectation_values(
                     noise_scaled_exp_vals,
-                    noise_scaled_ensemble_std,
+                    noise_scaled_std_errors,
                     observable_term,
                     noise_factors,
                     extrapolator,

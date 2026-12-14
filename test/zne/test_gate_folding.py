@@ -554,6 +554,34 @@ class TestCalculateExtrapolatedExpectationValues(unittest.TestCase):
         )
         self.assertEqual(len(res), 8)
 
+    def test_postselect_mask_dropping_whole_randomizations(self):
+        """Randomizations with no kept shots do not count towards the fit standard errors."""
+        # Shape: (noise_factors, R, configs, S, bits) -> (3, 4, 1, 16, 1)
+        rng = np.random.default_rng(7)
+        data_5d = rng.random((3, 4, 1, 16, 1)) < 0.3
+        kwargs = {
+            "observables": _obs("Z"),
+            "param_shape": (1,),
+            "param_basis_pairs": [((0,), "Z")],
+            "noise_factors": NOISE_FACTORS,
+            "extrapolated_noise_factors": [0.0, 2.0],
+            "extrapolator": ["linear"],
+        }
+        for num_kept in (1, 2):
+            with self.subTest(num_kept=num_kept):
+                postselect_mask = np.zeros((3, 4, 1, 16), dtype=bool)
+                postselect_mask[:, :num_kept] = True
+                masked = GateFolding._calculate_extrapolated_expectation_values(
+                    data_5d, postselect_mask=postselect_mask, **kwargs
+                )
+                # Same as never having run the dropped randomizations
+                expected = GateFolding._calculate_extrapolated_expectation_values(
+                    data_5d[:, :num_kept], **kwargs
+                )
+                self.assertTrue(np.all(expected[1] > 0))
+                for index in (0, 1, 5, 6):
+                    np.testing.assert_allclose(masked[index], expected[index], atol=1e-12)
+
 
 # ---------------------------------------------------------------------------
 # GateFolding.compute_expectation_value_gate_folding  (static method)
