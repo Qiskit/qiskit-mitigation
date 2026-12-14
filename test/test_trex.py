@@ -127,8 +127,8 @@ class TestEditBoxingOptions(unittest.TestCase):
     def test_pass_manager_is_returned_unchanged(self):
         """A ``PassManager`` is returned as is, since it replaces the boxing options."""
         pass_manager = generate_boxing_pass_manager(enable_measures=True)
-        result = self.trex._edit_boxing_options(pass_manager)
-        self.assertIs(result, pass_manager)
+        result = self.trex._edit_boxing_options(pass_manager.run)
+        self.assertEqual(result, pass_manager.run)
 
     def test_none_options_returns_defaults(self):
         """``None`` boxing_options must return default TREX options."""
@@ -705,7 +705,7 @@ class TestTREXBoxCircuit(unittest.TestCase):
     def test_pass_manager_is_used_for_boxing(self):
         """A ``PassManager`` boxes the circuit as is, without the TREX option checks."""
         pass_manager = generate_boxing_pass_manager(enable_measures=True)
-        result = self.trex._box_circuit(self.circuit, pass_manager)
+        result = self.trex._box_circuit(self.circuit, pass_manager.run)
         self.assertTrue(any(inst.operation.name == "box" for inst in result.data))
 
     # --- happy path ---

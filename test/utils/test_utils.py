@@ -25,6 +25,7 @@ from qiskit.quantum_info import PauliLindbladMap, SparsePauliOp
 from qiskit_mitigation import PEC, MitigationTask
 from qiskit_mitigation.trex import TREX
 from qiskit_mitigation.utils.utils import (
+    _run_custom_boxing,
     find_combined_unique_layers,
     load_tasks_from_result,
 )
@@ -79,6 +80,21 @@ def _simple_circuit(num_qubits: int = 2) -> QuantumCircuit:
 # ---------------------------------------------------------------------------
 # load_tasks_from_result — passthrough_data type validation
 # ---------------------------------------------------------------------------
+
+
+class TestRunCustomBoxing(unittest.TestCase):
+    """Tests for ``_run_custom_boxing``."""
+
+    def test_returns_boxed_circuit(self):
+        """The circuit returned by the boxing function is returned."""
+        circuit = QuantumCircuit(1)
+        boxed = QuantumCircuit(1)
+        self.assertIs(_run_custom_boxing(circuit, lambda _: boxed), boxed)
+
+    def test_circuit_must_be_quantum_circuit(self):
+        """A circuit that is not a ``QuantumCircuit`` raises ``TypeError``."""
+        with self.assertRaisesRegex(TypeError, "circuit must be an instance of QuantumCircuit"):
+            _run_custom_boxing("not a circuit", lambda circuit: circuit)
 
 
 class TestLoadTasksFromResultPassthroughType(unittest.TestCase):
@@ -784,7 +800,7 @@ class TestFindCombinedUniqueLayersWithMitigationTypes(unittest.TestCase):
         pass_manager = generate_boxing_pass_manager(enable_gates=True, enable_measures=True)
         layers = find_combined_unique_layers(
             [self.circuit, self.circuit],
-            custom_boxing_options=pass_manager,
+            custom_boxing_options=pass_manager.run,
             box_types="all",
         )
         self.assertTrue(len(layers) > 0)
@@ -800,7 +816,7 @@ class TestFindCombinedUniqueLayersWithMitigationTypes(unittest.TestCase):
         pass_manager = generate_boxing_pass_manager(enable_gates=True, enable_measures=True)
         layers = find_combined_unique_layers(
             [self.circuit, self.circuit],
-            custom_boxing_options=[pass_manager, {"enable_measures": True}],
+            custom_boxing_options=[pass_manager.run, {"enable_measures": True}],
             box_types="all",
         )
         self.assertTrue(len(layers) > 0)
@@ -811,10 +827,10 @@ class TestFindCombinedUniqueLayersWithMitigationTypes(unittest.TestCase):
         trex_pass_manager = generate_boxing_pass_manager(enable_measures=True)
         layers = find_combined_unique_layers(
             [self.circuit],
-            custom_boxing_options=pass_manager,
+            custom_boxing_options=pass_manager.run,
             box_types="measurement",
             trex=True,
-            trex_custom_boxing_options=trex_pass_manager,
+            trex_custom_boxing_options=trex_pass_manager.run,
         )
         self.assertTrue(len(layers) > 0)
 

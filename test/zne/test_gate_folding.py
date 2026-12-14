@@ -142,7 +142,7 @@ class TestGateFoldingBoxCircuit(unittest.TestCase):
     def test_pass_manager_is_used_for_boxing(self):
         """A ``PassManager`` is used as is, without the GateFolding default options."""
         pass_manager = generate_boxing_pass_manager(enable_gates=True, enable_measures=True)
-        boxed = self.gf._box_circuit(self.circuit, pass_manager)
+        boxed = self.gf._box_circuit(self.circuit, pass_manager.run)
         self.assertTrue(any(inst.operation.name == "box" for inst in boxed.data))
         self.assertIn("_meas", [r.name for r in boxed.cregs])
 

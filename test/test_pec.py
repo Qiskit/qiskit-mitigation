@@ -125,7 +125,7 @@ class TestPECBoxCircuit(unittest.TestCase):
     def test_pass_manager_is_used_without_pec_options(self):
         """A ``PassManager`` boxes the circuit as is; PEC options are not enforced on it."""
         pass_manager = generate_boxing_pass_manager(enable_measures=True, enable_gates=False)
-        result = self.pec._box_circuit(self.circuit, pass_manager)
+        result = self.pec._box_circuit(self.circuit, pass_manager.run)
         self.assertTrue(any(inst.operation.name == "box" for inst in result.data))
         self.assertIn("_meas", [r.name for r in result.cregs])
 
@@ -134,7 +134,7 @@ class TestPECBoxCircuit(unittest.TestCase):
         like the PEC options do for a dict."""
         no_gates = generate_boxing_pass_manager(enable_gates=False, enable_measures=True)
         pec_default = self.pec._box_circuit(_simple_circuit(), {"enable_measures": True})
-        from_pass_manager = self.pec._box_circuit(_simple_circuit(), no_gates)
+        from_pass_manager = self.pec._box_circuit(_simple_circuit(), no_gates.run)
         self.assertNotEqual(from_pass_manager, pec_default)
 
     def test_enable_gates_injected_when_absent(self):
@@ -968,11 +968,11 @@ class TestPECPrepare(unittest.TestCase):
             obs,
             parameters=None,
             noise_maps=noise_map,
-            custom_boxing_options=pass_manager,
+            custom_boxing_options=pass_manager.run,
             noise_gain=0.5,
         )
         self.assertIsInstance(program, QuantumProgram)
-        self.assertIs(pec_pm.custom_boxing_options, pass_manager)
+        self.assertEqual(pec_pm.custom_boxing_options, pass_manager.run)
         self.assertAlmostEqual(pec_pm.gamma, pec_dict.gamma)
 
     def test_prepare_with_pass_manager_rejects_slc_local_scales(self):
@@ -980,13 +980,13 @@ class TestPECPrepare(unittest.TestCase):
         pec = PEC()
         pec._slc_local_scales = {"ref": np.array([1.0])}
         pec._slc_reduced_gamma = 1.0
-        with self.assertRaisesRegex(ValueError, "cannot be a PassManager"):
+        with self.assertRaisesRegex(ValueError, "cannot be a callable"):
             pec.prepare(
                 _simple_circuit(),
                 [SparsePauliOp("ZZ")],
                 parameters=None,
                 noise_maps={},
-                custom_boxing_options=self._pec_pass_manager(),
+                custom_boxing_options=self._pec_pass_manager().run,
                 noise_gain="slc_local_scales",
             )
 
@@ -1000,10 +1000,39 @@ class TestPECPrepare(unittest.TestCase):
             [SparsePauliOp("ZZ")],
             parameters=None,
             noise_maps=self._noise_maps_for_circuit(qc),
-            custom_boxing_options=pass_manager,
+            custom_boxing_options=pass_manager.run,
         )
-        self.assertIs(pec._get_saved_boxed_circuit(qc, pass_manager), pec.boxed_circuit)
-        self.assertIsNone(pec._get_saved_boxed_circuit(qc, self._pec_pass_manager()))
+        self.assertIs(pec._get_saved_boxed_circuit(qc, pass_manager.run), pec.boxed_circuit)
+        self.assertIsNone(pec._get_saved_boxed_circuit(qc, self._pec_pass_manager().run))
+
+    def test_prepare_with_pass_manager_sets_noise_scales(self):
+        """``prepare`` must pass the ``noise_scales`` to the samplex, like it does for a dict, when a
+        ``PassManager`` annotates the boxes with a uniform noise modification."""
+        qc = _simple_circuit()
+        noise_map = self._noise_maps_for_circuit(qc)
+        scales = {}
+        for name, boxing_options in (
+            ("dict", None),
+            ("pass manager", self._pec_pass_manager().run),
+        ):
+            program = PEC().prepare(
+                qc,
+                [SparsePauliOp("ZZ")],
+                parameters=None,
+                noise_maps=noise_map,
+                custom_boxing_options=boxing_options,
+                noise_gain=0.25,
+            )
+            arguments = program.items[0].samplex_arguments
+            scales[name] = {
+                ref: arguments[f"noise_scales.{ref}"]
+                for ref in noise_map
+                if f"noise_scales.{ref}" in arguments
+            }
+        self.assertEqual(set(scales["pass manager"]), set(noise_map))
+        self.assertEqual(scales["pass manager"], scales["dict"])
+        for scale in scales["pass manager"].values():
+            self.assertAlmostEqual(float(scale), -0.75)
 
     def test_explicit_noise_gain_float(self):
         """Passing a numeric ``noise_gain`` (not 'auto') must work without error."""
@@ -1344,21 +1373,21 @@ class TestPECSlc(unittest.TestCase):
         pec._slc_local_scales = {"ref": np.array([1.0])}
         pec._slc_reduced_gamma = 1.0
         pass_manager = generate_boxing_pass_manager(enable_measures=True)
-        with self.assertRaisesRegex(ValueError, "cannot be a PassManager"):
-            pec._validate_slc_settings("slc_local_scales", pass_manager)
+        with self.assertRaisesRegex(ValueError, "cannot be a callable"):
+            pec._validate_slc_settings("slc_local_scales", pass_manager.run)
 
     def test_validate_slc_settings_accepts_pass_manager_without_slc(self):
         """A ``PassManager`` is returned unchanged when SLC is not used."""
         pass_manager = generate_boxing_pass_manager(enable_measures=True)
-        result = PEC()._validate_slc_settings(0.5, pass_manager)
-        self.assertIs(result, pass_manager)
+        result = PEC()._validate_slc_settings(0.5, pass_manager.run)
+        self.assertEqual(result, pass_manager.run)
 
     def test_compute_bounds_rejects_pass_manager(self):
         """The SLC bounds need the ``inject_noise_strategy`` option, so a ``PassManager`` is rejected."""
         pass_manager = generate_boxing_pass_manager(enable_measures=True)
-        with self.assertRaisesRegex(ValueError, "cannot be a PassManager"):
+        with self.assertRaisesRegex(ValueError, "cannot be a callable"):
             PEC().generate_slc_bounds_computation_input(
-                _simple_circuit(), custom_boxing_options=pass_manager
+                _simple_circuit(), custom_boxing_options=pass_manager.run
             )
 
     def test_init_slc_attributes_are_none(self):

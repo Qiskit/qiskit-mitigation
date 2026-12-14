@@ -15,14 +15,13 @@
 from __future__ import annotations
 
 import warnings
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from typing import TYPE_CHECKING, Literal
 
 from qiskit import QuantumCircuit
 from qiskit.circuit import CircuitInstruction
 from qiskit.primitives.containers.observables_array import ObservablesArray
 from qiskit.quantum_info import SparsePauliOp
-from qiskit.transpiler import PassManager
 from samplomatic.quantum_program import QuantumProgramResult
 from samplomatic.utils import find_unique_box_instructions
 
@@ -100,14 +99,59 @@ def load_tasks_from_result(
     return tasks
 
 
+def _run_custom_boxing(
+    circuit: QuantumCircuit,
+    boxing_logic: Callable[[QuantumCircuit], QuantumCircuit],
+) -> QuantumCircuit:
+    """Validate and run a custom boxing function on a circuit.
+
+    Args:
+        circuit: The circuit to box.
+        boxing_logic: A callable that receives a circuit and returns a boxed circuit, for example
+            ``pass_manager.run``.
+
+    Returns:
+        The boxed circuit returned by ``boxing_logic``.
+
+    Raises:
+        TypeError: If ``boxing_logic`` is not callable, ``circuit`` is not an instance of
+            :class:`~qiskit.circuit.QuantumCircuit`, or ``boxing_logic`` does not return a
+            :class:`~qiskit.circuit.QuantumCircuit`.
+        ValueError: If ``boxing_logic`` fails to run on the circuit.
+    """
+    if not callable(boxing_logic):
+        raise TypeError(
+            f"custom_boxing_options must be a dict or a callable, got {type(boxing_logic).__name__}."
+        )
+    if not isinstance(circuit, QuantumCircuit):
+        raise TypeError(
+            f"circuit must be an instance of QuantumCircuit, got {type(circuit).__name__}."
+        )
+    try:
+        boxed_circuit = boxing_logic(circuit)
+    except Exception as ex:
+        raise ValueError(
+            f"Failed to run the custom boxing function with the following error, {ex}"
+        ) from ex
+    if not isinstance(boxed_circuit, QuantumCircuit):
+        raise TypeError(
+            "The custom boxing function must return a boxed QuantumCircuit, "
+            f"got {type(boxed_circuit).__name__}."
+        )
+    return boxed_circuit
+
+
 def find_combined_unique_layers(
     circuits: list[QuantumCircuit],
     mitigation_types: list[MitigationTask] | None = None,
-    custom_boxing_options: dict | PassManager | list[dict | PassManager] | None = None,
+    custom_boxing_options: dict
+    | Callable[[QuantumCircuit], QuantumCircuit]
+    | list[dict | Callable[[QuantumCircuit], QuantumCircuit]]
+    | None = None,
     box_types: Literal["gates", "measurement", "all"] = "all",
     observables: Sequence[ObservablesArray | Sequence[SparsePauliOp]] | None = None,
     trex: bool = False,
-    trex_custom_boxing_options: dict | PassManager | None = None,
+    trex_custom_boxing_options: dict | Callable[[QuantumCircuit], QuantumCircuit] | None = None,
 ) -> list[CircuitInstruction]:
     """Return the unique boxed layers found across the given circuits using the given boxing options.
 
@@ -127,7 +171,7 @@ def find_combined_unique_layers(
         mitigation_types: List of initiated mitigation classes that the circuits will be mitigated with. Each mitigation method might enforce boxing options that will affect the unique layers.
             If given, the list must be the same length as ``circuits``.
         custom_boxing_options: The custom boxing options that will be used by :meth:`~samplomatic.transpiler.generate_boxing_pass_manager` function to find the unique layers.
-            If a single dict is given, the same custom boxing option will be used for all tasks. If a :class:`~qiskit.transpiler.PassManager` is given, it is used to box the circuits instead.
+            If a single dict is given, the same custom boxing option will be used for all tasks. If a callable that receives a circuit and returns a boxed circuit (for example ``pass_manager.run``) is given, it is used to box the circuits instead.
             If ``None`` is given, the default boxing option will be used.
         box_types: Can be either ``"gates"``, ``"measurement"`` or ``"all"``, corresponding to filter boxes with only gate layers, only measurement layers or all layers, respectively.
         observables: If given, one entry (an observables array or a sequence of observables) per
@@ -163,7 +207,7 @@ def find_combined_unique_layers(
         ValueError: If ``observables`` is given and, for some circuit, no qubit is active or
             observed.
         ValueError: If the boxing options contradict the options required by the mitigation
-            methods or by TREX, or the boxing pass manager fails to run.
+            methods or by TREX, or the custom boxing function fails to run.
     """
     from qiskit_mitigation.mitigation_task import MitigationTask
 
@@ -193,13 +237,13 @@ def find_combined_unique_layers(
             stacklevel=2,
         )
 
-    boxing_options_list: list[dict | PassManager | None]
+    boxing_options_list: list[dict | Callable[[QuantumCircuit], QuantumCircuit] | None]
     if custom_boxing_options is None:
         boxing_options_list = [None] * len(circuits)
-    elif isinstance(custom_boxing_options, dict | PassManager):
-        boxing_options_list = [custom_boxing_options] * len(circuits)
-    else:
+    elif isinstance(custom_boxing_options, list):
         boxing_options_list = list(custom_boxing_options)
+    else:
+        boxing_options_list = [custom_boxing_options] * len(circuits)
 
     # The TREX options are added before the measured qubits are derived, as ``prepare`` does
     if trex:

@@ -154,7 +154,7 @@ class TestPEABoxCircuit(unittest.TestCase):
     def test_pass_manager_is_used_without_pea_options(self):
         """A ``PassManager`` boxes the circuit as is; PEA options are not enforced on it."""
         pass_manager = generate_boxing_pass_manager(enable_gates=False, enable_measures=True)
-        result = self.pea._box_circuit(self.circuit, pass_manager)
+        result = self.pea._box_circuit(self.circuit, pass_manager.run)
         self.assertTrue(any(inst.operation.name == "box" for inst in result.data))
         self.assertIn("_meas", [r.name for r in result.cregs])
 
