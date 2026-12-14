@@ -1840,5 +1840,55 @@ class TestPECSlc(unittest.TestCase):
             )
 
 
+class TestProcessBroadcastedExpectationValuesPECStds(unittest.TestCase):
+    """Tests for the stds of :meth:`PEC._process_broadcasted_expectation_values_pec`."""
+
+    GAMMA = 1.5
+
+    def setUp(self):
+        # Shape: (R, configs, S, bits) -> (4, 1, 16, 1), pec_signs shape: (R, configs, T)
+        rng = np.random.default_rng(5)
+        self.data = rng.random((4, 1, 16, 1)) < 0.3
+        self.pec_signs = np.array([0, 1, 0, 0], dtype=bool).reshape(4, 1, 1)
+        self.kwargs = {
+            "observables": ObservablesArray([SparsePauliOp("Z")]),
+            "param_shape": (1,),
+            "param_basis_pairs": [((0,), "Z")],
+            "pec_gamma": self.GAMMA,
+        }
+
+    def test_twirl_stds_are_standard_errors_of_the_mean(self):
+        """The twirl stds are the standard error of the mean over randomizations."""
+        _, stds, _ = PEC._process_broadcasted_expectation_values_pec(
+            self.data, pec_signs=self.pec_signs, **self.kwargs
+        )
+        # Signed <Z> of each randomization
+        signs = 1 - 2 * self.pec_signs[:, 0, 0]
+        means = signs * np.mean(1 - 2 * self.data[:, 0, :, 0], axis=-1)
+        np.testing.assert_allclose(
+            stds, [self.GAMMA * np.std(means, ddof=1) / np.sqrt(4)], atol=1e-12
+        )
+
+    def test_postselect_mask_dropping_whole_randomizations(self):
+        """Randomizations with no kept shots do not count towards the twirl stds."""
+        for num_kept in (1, 2):
+            with self.subTest(num_kept=num_kept):
+                postselect_mask = np.zeros((4, 1, 16), dtype=bool)
+                postselect_mask[:num_kept] = True
+                masked = PEC._process_broadcasted_expectation_values_pec(
+                    self.data,
+                    pec_signs=self.pec_signs,
+                    postselect_mask=postselect_mask,
+                    **self.kwargs,
+                )
+                # Same as never having run the dropped randomizations
+                expected = PEC._process_broadcasted_expectation_values_pec(
+                    self.data[:num_kept], pec_signs=self.pec_signs[:num_kept], **self.kwargs
+                )
+                self.assertTrue(np.all(expected[1] > 0))
+                for masked_arr, expected_arr in zip(masked, expected, strict=True):
+                    np.testing.assert_allclose(masked_arr, expected_arr, atol=1e-12)
+
+
 if __name__ == "__main__":
     unittest.main()

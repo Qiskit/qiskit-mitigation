@@ -59,6 +59,7 @@ from qiskit_mitigation.mitigation_task import MitigationTask
 from qiskit_mitigation.trex import TREX
 from qiskit_mitigation.utils.expectation_values import (
     _compute_single_term_exp_val_with_twirl_variance,
+    _compute_single_term_variances_of_mean,
 )
 from qiskit_mitigation.utils.meas_qubits import _expand_meas_data_and_apply_flips
 from qiskit_mitigation.utils.measurement_bases import (
@@ -676,7 +677,6 @@ class GateFolding(MitigationTask):
         # Shape: (noise_factors, num_randomizations, num_configs, shots_per_rand, num_bits)
         num_randomizations = noise_amplified_data.shape[1]
         shots_per_randomization = noise_amplified_data.shape[-2]
-        total_shots = num_randomizations * shots_per_randomization
 
         # Build efficient lookup: param_ndindex -> list of (measurement_basis, config_idx)
         # This allows us to find all available measurement bases for a given parameter
@@ -788,42 +788,27 @@ class GateFolding(MitigationTask):
                         )
                     )
                     noise_scaled_exp_vals.append(term_exp_val)
-                    if mask is not None:
-                        kept = np.broadcast_to(mask, datum.shape[:-1])
-                        term_shots = np.sum(kept)
-                        # Randomizations that kept at least one shot; the others are ignored
-                        # by the twirl variance.
-                        term_randomizations = int(np.count_nonzero(np.any(kept, axis=-1)))
-                    else:
-                        term_shots = total_shots
-                        term_randomizations = num_randomizations
-                    # Standard error of the mean at this noise factor, used as the absolute
-                    # uncertainty of the fit. The spread between randomizations captures both shot
-                    # noise and the randomization-to-randomization variation; when only a single
-                    # randomization has shots only the shot noise is available.
-                    if term_randomizations > 1:
-                        term_std_error = np.sqrt(term_twirl_variance / (term_randomizations - 1))
-                    elif term_shots > 0:
-                        term_std_error = np.sqrt(term_ensemble_variance / term_shots)
-                    else:
-                        term_std_error = np.nan
-                    noise_scaled_std_errors.append(term_std_error)
+                    # Variances of the mean at this noise factor. The spread between
+                    # randomizations captures both shot noise and the randomization-to-randomization
+                    # variation, so its standard error is used as the absolute uncertainty of the
+                    # fit; when only a single randomization has shots it is the shot noise.
+                    term_ensemble_var, term_twirl_var = _compute_single_term_variances_of_mean(
+                        term_ensemble_variance,
+                        term_twirl_variance,
+                        num_randomizations,
+                        shots_per_randomization,
+                        postselect_mask=mask,
+                    )
+                    noise_scaled_std_errors.append(np.sqrt(term_twirl_var))
 
                     noise_factors_exp_vals[(*bcast_index, noise_factor_index)] += (
                         coeff * term_exp_val * term_scale_factor
                     )
-                    term_ensemble_var = (
-                        (coeff**2) * (term_ensemble_variance / term_shots) * (term_scale_factor**2)
-                        if term_shots > 0
-                        else np.nan
-                    )
                     noise_factors_ensemble_variance[(*bcast_index, noise_factor_index)] += (
-                        term_ensemble_var
+                        (coeff**2) * term_ensemble_var * (term_scale_factor**2)
                     )
-                    # Accumulated as the variance of the mean, so that the reported twirl
-                    # standard errors match the uncertainties given to the fit.
                     noise_factors_twirl_variance[(*bcast_index, noise_factor_index)] += (
-                        (coeff**2) * term_std_error**2 * term_scale_factor**2
+                        (coeff**2) * term_twirl_var * (term_scale_factor**2)
                     )
 
                 (

@@ -1743,5 +1743,45 @@ class TestFindUniqueLayersWithObservables(unittest.TestCase):
         self.assertEqual(options, {"twirling_strategy": "active"})
 
 
+class TestProcessBroadcastedExpectationValuesStds(unittest.TestCase):
+    """Tests for the stds of :meth:`MitigationTask._process_broadcasted_expectation_values`."""
+
+    def setUp(self):
+        # Shape: (R, configs, S, bits) -> (4, 1, 16, 1)
+        rng = np.random.default_rng(3)
+        self.data = rng.random((4, 1, 16, 1)) < 0.3
+        self.kwargs = {
+            "observables": ObservablesArray([SparsePauliOp("Z")]),
+            "param_shape": (1,),
+            "param_basis_pairs": [((0,), "Z")],
+        }
+
+    def test_twirl_stds_are_standard_errors_of_the_mean(self):
+        """The twirl stds are the standard error of the mean over randomizations."""
+        _, stds, _ = MitigationTask._process_broadcasted_expectation_values(
+            self.data, **self.kwargs
+        )
+        # <Z> of each randomization
+        means = np.mean(1 - 2 * self.data[:, 0, :, 0], axis=-1)
+        np.testing.assert_allclose(stds, [np.std(means, ddof=1) / np.sqrt(4)], atol=1e-12)
+
+    def test_postselect_mask_dropping_whole_randomizations(self):
+        """Randomizations with no kept shots do not count towards the twirl stds."""
+        for num_kept in (1, 2):
+            with self.subTest(num_kept=num_kept):
+                postselect_mask = np.zeros((4, 1, 16), dtype=bool)
+                postselect_mask[:num_kept] = True
+                masked = MitigationTask._process_broadcasted_expectation_values(
+                    self.data, postselect_mask=postselect_mask, **self.kwargs
+                )
+                # Same as never having run the dropped randomizations
+                expected = MitigationTask._process_broadcasted_expectation_values(
+                    self.data[:num_kept], **self.kwargs
+                )
+                self.assertTrue(np.all(expected[1] > 0))
+                for masked_arr, expected_arr in zip(masked, expected, strict=True):
+                    np.testing.assert_allclose(masked_arr, expected_arr, atol=1e-12)
+
+
 if __name__ == "__main__":
     unittest.main()
