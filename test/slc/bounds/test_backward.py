@@ -19,9 +19,13 @@ import random
 from pathlib import Path
 
 import numpy as np
+from qiskit import QuantumCircuit
+from qiskit.circuit import BoxOp
 from qiskit_mitigation.slc.bounds import compute_backward_bounds, merge_bounds
 from qiskit_mitigation.slc.bounds.trivial import trivial_bounds
 from qiskit_mitigation.slc.utils import generate_noise_model_paulis
+from samplomatic import InjectNoise
+from samplomatic.annotations import InjectionSite
 from samplomatic.transpiler import generate_boxing_pass_manager
 from samplomatic.utils import find_unique_box_instructions
 
@@ -91,6 +95,116 @@ def test_max_num_boxes():
                 else expected_bwd_bounds[key]
             )
             assert np.allclose(actual_bwd_bounds[key].rates, expected)
+
+
+def test_inject_noise_site_before():
+    """Test compute_backward_bounds when InjectNoise annotations use site='before'."""
+    body0 = QuantumCircuit(2)
+    body0.rx(0.4, 0)
+
+    body1 = QuantumCircuit(2)
+    body1.rx(0.3, 0)
+    body1.rzz(0.25, 0, 1)
+
+    body2 = QuantumCircuit(2)
+    body2.rz(0.5, 1)
+
+    circ_mixed = QuantumCircuit(2)
+    circ_mixed.append(
+        BoxOp(
+            body0,
+            annotations=[
+                InjectNoise(ref="noise_0", modifier_ref="box_0", site=InjectionSite.AFTER)
+            ],
+        ),
+        [0, 1],
+    )
+    circ_mixed.append(
+        BoxOp(
+            body1,
+            annotations=[
+                InjectNoise(ref="noise_1", modifier_ref="box_1", site=InjectionSite.BEFORE)
+            ],
+        ),
+        [0, 1],
+    )
+    circ_mixed.append(
+        BoxOp(
+            body2,
+            annotations=[
+                InjectNoise(ref="noise_2", modifier_ref="box_2", site=InjectionSite.AFTER)
+            ],
+        ),
+        [0, 1],
+    )
+
+    circ_ref = QuantumCircuit(2)
+    circ_ref.append(
+        BoxOp(
+            body0,
+            annotations=[
+                InjectNoise(ref="noise_0", modifier_ref="box_0", site=InjectionSite.AFTER)
+            ],
+        ),
+        [0, 1],
+    )
+    circ_ref.append(
+        BoxOp(
+            QuantumCircuit(2),
+            annotations=[
+                InjectNoise(ref="noise_1", modifier_ref="box_1", site=InjectionSite.AFTER)
+            ],
+        ),
+        [0, 1],
+    )
+    circ_ref.compose(body1, inplace=True)
+    circ_ref.append(
+        BoxOp(
+            body2,
+            annotations=[
+                InjectNoise(ref="noise_2", modifier_ref="box_2", site=InjectionSite.AFTER)
+            ],
+        ),
+        [0, 1],
+    )
+
+    circ_after = QuantumCircuit(2)
+    circ_after.append(
+        BoxOp(
+            body0,
+            annotations=[
+                InjectNoise(ref="noise_0", modifier_ref="box_0", site=InjectionSite.AFTER)
+            ],
+        ),
+        [0, 1],
+    )
+    circ_after.append(
+        BoxOp(
+            body1,
+            annotations=[
+                InjectNoise(ref="noise_1", modifier_ref="box_1", site=InjectionSite.AFTER)
+            ],
+        ),
+        [0, 1],
+    )
+    circ_after.append(
+        BoxOp(
+            body2,
+            annotations=[
+                InjectNoise(ref="noise_2", modifier_ref="box_2", site=InjectionSite.AFTER)
+            ],
+        ),
+        [0, 1],
+    )
+
+    noise_model_paulis = generate_noise_model_paulis(find_unique_box_instructions(circ_mixed))
+    bounds_mixed = compute_backward_bounds(circ_mixed, noise_model_paulis)
+    bounds_ref = compute_backward_bounds(circ_ref, noise_model_paulis)
+    bounds_after = compute_backward_bounds(circ_after, noise_model_paulis)
+
+    for box_id in ("box_0", "box_1", "box_2"):
+        np.testing.assert_allclose(bounds_mixed[box_id].rates, bounds_ref[box_id].rates)
+    assert not np.allclose(bounds_mixed["box_1"].rates, bounds_after["box_1"].rates)
 
 
 if __name__ == "__main__":

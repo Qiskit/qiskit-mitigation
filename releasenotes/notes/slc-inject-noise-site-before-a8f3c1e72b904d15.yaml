@@ -1,0 +1,10 @@
+---
+features:
+  - |
+    Added support for :class:`~samplomatic.annotations.InjectNoise` annotations with
+    ``site="before"`` in :func:`~qiskit_mitigation.slc.bounds.compute_bounds`,
+    :func:`~qiskit_mitigation.slc.bounds.compute_forward_bounds`,
+    :func:`~qiskit_mitigation.slc.bounds.compute_backward_bounds`, and
+    :func:`~qiskit_mitigation.slc.bounds.tighten_with_speed_limit`. Box instructions whose noise
+    is injected before their body are now evolved through the box gates in the matching order
+    when computing forward, backward, and speed-limit bounds.

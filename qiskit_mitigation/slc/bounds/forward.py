@@ -297,7 +297,6 @@ def compute_forward_bounds(
 
     # NOTE: Forward evolution means evolve errors to later times, e.g. towards measurements.
     LOGGER.info("Evolving Pauli error terms forwards through the circuit.")
-    LOGGER.info("Modelling errors as though they happen *after* each noise layer.")
 
     circuit = remove_measure(circuit)
 

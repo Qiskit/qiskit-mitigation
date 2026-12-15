@@ -20,6 +20,7 @@ from collections.abc import Callable
 from unittest.mock import patch
 
 import numpy as np
+import pytest
 from pauli_prop.propagation import RotationGates
 from qiskit import QuantumCircuit
 from qiskit.circuit import BoxOp
@@ -28,6 +29,7 @@ from qiskit_mitigation.slc.bounds import CommutatorBounds, LightCone, compute_bo
 from qiskit_mitigation.slc.bounds.commutator_bounds import Bounds
 from qiskit_mitigation.slc.utils import generate_noise_model_paulis, remove_measure
 from samplomatic import InjectNoise
+from samplomatic.annotations import InjectionSite
 from samplomatic.transpiler import generate_boxing_pass_manager
 from samplomatic.utils import find_unique_box_instructions
 
@@ -46,6 +48,11 @@ def _failing_norm_fn(pauli: Pauli, _gates: RotationGates) -> CommutatorBounds:
     if np.any(pauli.x & pauli.z):
         raise ValueError("cannot bound error terms containing a Pauli Y")
     return CommutatorBounds(CUSTOM_BOUND, 0.0, False)
+
+
+def _record_norm_fn(pauli: Pauli, gates: RotationGates) -> CommutatorBounds:
+    """A picklable norm function encoding evolved Pauli and rotation gate count."""
+    return CommutatorBounds(0.1 * len(gates.gates) + 0.05 * int(pauli.x[0]), 0.0, False)
 
 
 def _compute_bounds_with(norm_fn: Callable[[Pauli, RotationGates], CommutatorBounds]) -> Bounds:
@@ -198,3 +205,68 @@ def test_compute_bounds_keyboard_interrupt(caplog):
                 circuit, noise_model_paulis, light_cone, _custom_norm_fn, backwards=False
             )
         assert any("Caught KeyboardInterrupt" in r.getMessage() for r in caplog.records)
+
+
+@pytest.mark.parametrize("backwards", [False, True])
+def test_compute_bounds_respects_inject_noise_site(backwards: bool):
+    """Test that compute_bounds respects InjectNoise.site for both forward and backward modes."""
+    num_qubits = 2
+    observable = Pauli("ZI")
+
+    def _build_circuit(site: InjectionSite, *, unroll_box: bool = False) -> QuantumCircuit:
+        qc = QuantumCircuit(num_qubits)
+        qc.rx(0.3, 0)
+        body = QuantumCircuit(num_qubits)
+        body.h(0)
+        body.cx(0, 1)
+        body.rx(0.4, 0)
+        body.rzz(-0.25, 0, 1)
+        if unroll_box:
+            qc.append(
+                BoxOp(
+                    QuantumCircuit(num_qubits),
+                    annotations=[InjectNoise(ref="noise_0", modifier_ref="box_0", site=site)],
+                ),
+                range(num_qubits),
+            )
+            qc.compose(body, inplace=True)
+        else:
+            qc.append(
+                BoxOp(
+                    body, annotations=[InjectNoise(ref="noise_0", modifier_ref="box_0", site=site)]
+                ),
+                range(num_qubits),
+            )
+        qc.rx(0.2, 1)
+        return qc
+
+    before_circ = _build_circuit(InjectionSite.BEFORE)
+    ref_circ = _build_circuit(InjectionSite.AFTER, unroll_box=True)
+    after_circ = _build_circuit(InjectionSite.AFTER)
+
+    noise_model_paulis = generate_noise_model_paulis(find_unique_box_instructions(before_circ))
+
+    if backwards:
+        before_circ = before_circ.inverse()
+        ref_circ = ref_circ.inverse()
+        after_circ = after_circ.inverse()
+        lc_before = LightCone.initialize_from_measurements(before_circ, measure_active=True)
+        lc_ref = LightCone.initialize_from_measurements(ref_circ, measure_active=True)
+        lc_after = LightCone.initialize_from_measurements(after_circ, measure_active=True)
+    else:
+        lc_before = LightCone.initialize_from_pauli(before_circ, observable)
+        lc_ref = LightCone.initialize_from_pauli(ref_circ, observable)
+        lc_after = LightCone.initialize_from_pauli(after_circ, observable)
+
+    bounds_before = compute_bounds(
+        before_circ, noise_model_paulis, lc_before, _record_norm_fn, backwards=backwards
+    )
+    bounds_ref = compute_bounds(
+        ref_circ, noise_model_paulis, lc_ref, _record_norm_fn, backwards=backwards
+    )
+    bounds_after = compute_bounds(
+        after_circ, noise_model_paulis, lc_after, _record_norm_fn, backwards=backwards
+    )
+
+    np.testing.assert_allclose(bounds_before["box_0"].rates, bounds_ref["box_0"].rates)
+    assert not np.allclose(bounds_before["box_0"].rates, bounds_after["box_0"].rates)
