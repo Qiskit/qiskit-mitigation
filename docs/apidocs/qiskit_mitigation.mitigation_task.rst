@@ -2,28 +2,13 @@
 MitigationTask (:mod:`qiskit_mitigation.mitigation_task`)
 =========================================================
 
-.. currentmodule:: qiskit_mitigation
-
-.. autoclass:: MitigationTask
+.. automodule:: qiskit_mitigation.mitigation_task
    :no-members:
    :no-inherited-members:
    :no-special-members:
+
+.. currentmodule:: qiskit_mitigation
+
+.. autoclass:: MitigationTask
+   :members:
    :show-inheritance:
-
-
-
-
-
-
-   .. rubric:: Methods
-
-   .. automethod:: find_unique_layers
-   .. automethod:: prepare
-   .. automethod:: postprocess
-   .. automethod:: compute_expectation_value
-   .. automethod:: create_instance_from_passthrough_data
-
-
-
-
-

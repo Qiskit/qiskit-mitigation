@@ -1,31 +1,14 @@
-======================================
+==================================
 PEC (:mod:`qiskit_mitigation.pec`)
-======================================
+==================================
+
+.. automodule:: qiskit_mitigation.pec
+   :no-members:
+   :no-inherited-members:
+   :no-special-members:
 
 .. currentmodule:: qiskit_mitigation
 
 .. autoclass:: PEC
-   :no-members:
-   :no-inherited-members:
-   :no-special-members:
+   :members:
    :show-inheritance:
-
-
-
-
-
-
-   .. rubric:: Methods
-
-   .. automethod:: find_unique_layers
-   .. automethod:: prepare
-   .. automethod:: postprocess
-   .. automethod:: compute_expectation_value_pec
-   .. automethod:: create_instance_from_passthrough_data
-   .. automethod:: generate_slc_bounds_computation_input
-   .. automethod:: set_slc_local_scales
-
-
-
-
-
