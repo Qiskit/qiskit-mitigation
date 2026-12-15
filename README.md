@@ -47,7 +47,6 @@ operator Loschmidt echo experiments with 56 qubits on an IBM Heron processor. [[
 
 #### Known issues
 
-- `InjectNoise(site="before")` not supported for shaded lightcones bounds computation
 - Does not support fine-grained shaded lightcones bound merging
 
 ----------------------------------------------------------------------------------------------------

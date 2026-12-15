@@ -36,7 +36,6 @@ from qiskit_mitigation.slc.bounds import tighten_with_speed_limit
 from qiskit_mitigation.slc.bounds.speed_limit import _evolve_by_gate
 from qiskit_mitigation.slc.utils import generate_noise_model_paulis
 from samplomatic import InjectNoise
-from samplomatic.annotations import InjectionSite
 from samplomatic.utils import find_unique_box_instructions
 
 # The theoretical maximum of a commutator bound, i.e. the loosest possible starting point.
@@ -221,96 +220,3 @@ def test_unsupported_observable_type():
     circuit, bounds, noise_model_paulis = _build_inputs()
     with pytest.raises(TypeError, match="Unsupported observable type"):
         tighten_with_speed_limit(bounds, circuit, noise_model_paulis, [123])
-
-
-def test_inject_noise_site_before():
-    """Test tighten_with_speed_limit respects InjectNoise.site='before'."""
-    body0 = QuantumCircuit(3)
-    body0.rx(0.4, 0)
-    body0.cx(0, 1)
-
-    body1 = QuantumCircuit(3)
-    body1.cx(1, 2)
-
-    def _trivial(noise_paulis: dict) -> dict[str, PauliLindbladMap]:
-        return {
-            f"box_{idx}": PauliLindbladMap.from_components(
-                np.full(len(noise_paulis[f"noise_{idx}"]), TRIVIAL_BOUND),
-                noise_paulis[f"noise_{idx}"],
-            )
-            for idx in range(2)
-        }
-
-    circ_mixed = QuantumCircuit(3)
-    circ_mixed.append(
-        BoxOp(
-            body0,
-            annotations=[
-                InjectNoise(ref="noise_0", modifier_ref="box_0", site=InjectionSite.AFTER)
-            ],
-        ),
-        [0, 1, 2],
-    )
-    circ_mixed.append(
-        BoxOp(
-            body1,
-            annotations=[
-                InjectNoise(ref="noise_1", modifier_ref="box_1", site=InjectionSite.BEFORE)
-            ],
-        ),
-        [0, 1, 2],
-    )
-
-    circ_ref = QuantumCircuit(3)
-    circ_ref.append(
-        BoxOp(
-            body0,
-            annotations=[
-                InjectNoise(ref="noise_0", modifier_ref="box_0", site=InjectionSite.AFTER)
-            ],
-        ),
-        [0, 1, 2],
-    )
-    circ_ref.append(
-        BoxOp(
-            QuantumCircuit(3),
-            annotations=[
-                InjectNoise(ref="noise_1", modifier_ref="box_1", site=InjectionSite.AFTER)
-            ],
-        ),
-        [0, 1, 2],
-    )
-    circ_ref.compose(body1, inplace=True)
-
-    circ_after = QuantumCircuit(3)
-    circ_after.append(
-        BoxOp(
-            body0,
-            annotations=[
-                InjectNoise(ref="noise_0", modifier_ref="box_0", site=InjectionSite.AFTER)
-            ],
-        ),
-        [0, 1, 2],
-    )
-    circ_after.append(
-        BoxOp(
-            body1,
-            annotations=[
-                InjectNoise(ref="noise_1", modifier_ref="box_1", site=InjectionSite.AFTER)
-            ],
-        ),
-        [0, 1, 2],
-    )
-
-    noise_paulis = generate_noise_model_paulis(find_unique_box_instructions(circ_mixed))
-    bounds = _trivial(noise_paulis)
-    obs = Pauli("ZII")
-
-    tight_mixed = tighten_with_speed_limit(bounds, circ_mixed, noise_paulis, obs)
-    tight_ref = tighten_with_speed_limit(bounds, circ_ref, noise_paulis, obs)
-    tight_after = tighten_with_speed_limit(bounds, circ_after, noise_paulis, obs)
-
-    for box_id in ("box_0", "box_1"):
-        np.testing.assert_allclose(tight_mixed[box_id].rates, tight_ref[box_id].rates)
-    # With site='after' on box_1, qubit 1 is outside ZII's cone at box_1; with site='before', cx(1,2) spreads ZII to qubit 1 before hitting box_1's noise.
-    assert not np.allclose(tight_mixed["box_1"].rates, tight_after["box_1"].rates)

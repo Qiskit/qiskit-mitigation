@@ -1,10 +1,12 @@
 ---
 features:
   - |
-    Added support for :class:`~samplomatic.annotations.InjectNoise` annotations with
-    ``site="before"`` in :func:`~qiskit_mitigation.slc.bounds.compute_bounds`,
+    The shaded light-cone bounds now support boxes whose :class:`~samplomatic.InjectNoise`
+    annotation specifies ``site="before"``. This affects
     :func:`~qiskit_mitigation.slc.bounds.compute_forward_bounds`,
-    :func:`~qiskit_mitigation.slc.bounds.compute_backward_bounds`, and
-    :func:`~qiskit_mitigation.slc.bounds.tighten_with_speed_limit`. Box instructions whose noise
-    is injected before their body are now evolved through the box gates in the matching order
-    when computing forward, backward, and speed-limit bounds.
+    :func:`~qiskit_mitigation.slc.bounds.compute_backward_bounds`,
+    :func:`~qiskit_mitigation.slc.bounds.compute_bounds`, and
+    :func:`~qiskit_mitigation.slc.bounds.tighten_with_speed_limit`, which previously treated the
+    noise of every box as though it acted after all of the gates in the box. The single-qubit gates
+    that a left-dressed box absorbs into its dressing are taken into account: the noise acts after
+    these gates, but before the remaining contents of the box.

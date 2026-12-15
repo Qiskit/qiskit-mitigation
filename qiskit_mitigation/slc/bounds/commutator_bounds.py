@@ -34,7 +34,7 @@ from pauli_prop.propagation import (
     RotationGates,
 )
 from qiskit import QuantumCircuit
-from qiskit.circuit import Barrier, BoxOp, CircuitInstruction
+from qiskit.circuit import Barrier, CircuitInstruction
 from qiskit.quantum_info import (
     Clifford,
     Pauli,
@@ -42,11 +42,10 @@ from qiskit.quantum_info import (
     QubitSparsePauliList,
     SparsePauliOp,
 )
-from samplomatic.annotations import InjectionSite, InjectNoise
-from samplomatic.utils import get_annotation
 
 from .. import globals as slc_globals
 from ..utils import find_indices, iter_circuit
+from ..utils.boxes import split_box_at_noise
 from .light_cone import LightCone
 
 Bounds = dict[str, PauliLindbladMap]
@@ -154,8 +153,8 @@ def compute_bounds(
         norm_fn: the function implementing the specific unequal time commutator. It gets called
             as ``norm_fn(pauli, gates)`` for every Pauli error term, where ``gates`` are the
             non-Clifford gates within the light-cone that the error term must be evolved through.
-        backwards: whether ``circuit`` has been inverted for backward evolution, which flips whether
-            noisy box bodies are unrolled before or after bounding their noise terms.
+        backwards: whether ``circuit`` is the inverse of the circuit that the annotations of its boxes
+            describe, as is the case when computing backward-evolved bounds.
         max_num_boxes: the maximum number of boxes for which to compute bounds. Bounds for any
             additional boxes will be given the trivial upper bound value of :math:`2.0`.
         num_processes: the number of parallel processes to use.
@@ -204,13 +203,6 @@ def compute_bounds(
             rot_gates.append_circuit_instruction(
                 instruction, qargs, circuit.num_qubits, clifford=net_clifford
             )
-
-    def _handle_box_body(box_op: BoxOp) -> None:
-        """Handles all instructions inside a ``BoxOp`` body in reverse order."""
-        # NOTE: we unroll the BoxOp immediately to allow gates contained within the box be
-        # pruned by the LightCone pass
-        for inst in box_op.body[::-1]:
-            _handle_circuit_instruction(inst)
 
     gathered_bounds: dict[str, tuple[np.ndarray, QubitSparsePauliList]] = {}
 
@@ -269,13 +261,11 @@ def compute_bounds(
             # skipping actual bound computation and limiting bound estimate to trivial value
             continue
 
-        assert isinstance(circ_inst.operation, BoxOp)
-        inject_noise = get_annotation(circ_inst.operation, InjectNoise)
-        assert inject_noise is not None
-        unroll_before_bound = backwards ^ (inject_noise.site == InjectionSite.BEFORE)
-
-        if unroll_before_bound:
-            _handle_box_body(circ_inst.operation)
+        # NOTE: we unroll the BoxOp immediately to allow gates contained within the box be pruned by
+        # the LightCone pass. Since we iterate in reverse, we encounter the gates after the noise first.
+        gates_before, gates_after = split_box_at_noise(circ_inst.operation, inverted=backwards)
+        for inst in gates_after[::-1]:
+            _handle_circuit_instruction(inst)
 
         # Ensure that the noise model Pauli terms are defined on the entire width of the circuit.
         local_noise_terms = noise_terms.apply_layout(qargs, num_qubits=circuit.num_qubits)
@@ -303,8 +293,8 @@ def compute_bounds(
             )
             tasks.add(task)
 
-        if not unroll_before_bound:
-            _handle_box_body(circ_inst.operation)
+        for inst in gates_before[::-1]:
+            _handle_circuit_instruction(inst)
 
     total_num_tasks = len(tasks)
     LOGGER.debug(f"Total number of spawned tasks: {total_num_tasks}")
