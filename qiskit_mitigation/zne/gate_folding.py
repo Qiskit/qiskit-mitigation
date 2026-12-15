@@ -59,6 +59,7 @@ from qiskit_mitigation.mitigation_task import MitigationTask
 from qiskit_mitigation.trex import TREX
 from qiskit_mitigation.utils.expectation_values import (
     _compute_single_term_exp_val_with_twirl_variance,
+    _compute_single_term_variances_of_mean,
 )
 from qiskit_mitigation.utils.meas_qubits import _expand_meas_data_and_apply_flips
 from qiskit_mitigation.utils.measurement_bases import (
@@ -549,7 +550,8 @@ class GateFolding(MitigationTask):
             - ``std``: the standard deviations of the extrapolated expectation values evaluated at the zero noise point.
             - ``evs_noise_factors``: expectation values calculated at the noise_factors points.
             - ``stds_noise_factors``: standard deviations calculated at the noise_factors points.
-            - ``stds_twirl_noise_factors``: standard deviations between different randomizations calculated at the
+            - ``stds_twirl_noise_factors``: standard errors of the mean estimated from the spread between
+                randomizations (from the shot noise for a single randomization), calculated at the
                 noise_factors points.
             - ``evs_extrapolated``: expectation values evaluated at the extrapolated_noise_factors points.
                 Set to None if ``extrapolated_noise_factors`` is None.
@@ -675,7 +677,6 @@ class GateFolding(MitigationTask):
         # Shape: (noise_factors, num_randomizations, num_configs, shots_per_rand, num_bits)
         num_randomizations = noise_amplified_data.shape[1]
         shots_per_randomization = noise_amplified_data.shape[-2]
-        total_shots = num_randomizations * shots_per_randomization
 
         # Build efficient lookup: param_ndindex -> list of (measurement_basis, config_idx)
         # This allows us to find all available measurement bases for a given parameter
@@ -756,7 +757,7 @@ class GateFolding(MitigationTask):
                 )
 
                 noise_scaled_exp_vals = []
-                noise_scaled_ensemble_std = []
+                noise_scaled_std_errors = []
                 for noise_factor_index in range(len(noise_factors)):
                     noise_factor_data = noise_amplified_data[noise_factor_index]
                     ps_mask = (
@@ -787,25 +788,27 @@ class GateFolding(MitigationTask):
                         )
                     )
                     noise_scaled_exp_vals.append(term_exp_val)
-                    term_shots = np.sum(mask) if mask is not None else total_shots
-                    term_std = (
-                        np.sqrt(term_ensemble_variance / term_shots) if term_shots > 0 else np.nan
+                    # Variances of the mean at this noise factor. The spread between
+                    # randomizations captures both shot noise and the randomization-to-randomization
+                    # variation, so its standard error is used as the absolute uncertainty of the
+                    # fit; when only a single randomization has shots it is the shot noise.
+                    term_ensemble_var, term_twirl_var = _compute_single_term_variances_of_mean(
+                        term_ensemble_variance,
+                        term_twirl_variance,
+                        num_randomizations,
+                        shots_per_randomization,
+                        postselect_mask=mask,
                     )
-                    noise_scaled_ensemble_std.append(term_std)
+                    noise_scaled_std_errors.append(np.sqrt(term_twirl_var))
 
                     noise_factors_exp_vals[(*bcast_index, noise_factor_index)] += (
                         coeff * term_exp_val * term_scale_factor
                     )
-                    term_ensemble_var = (
-                        (coeff**2) * (term_ensemble_variance / term_shots) * (term_scale_factor**2)
-                        if term_shots > 0
-                        else np.nan
-                    )
                     noise_factors_ensemble_variance[(*bcast_index, noise_factor_index)] += (
-                        term_ensemble_var
+                        (coeff**2) * term_ensemble_var * (term_scale_factor**2)
                     )
                     noise_factors_twirl_variance[(*bcast_index, noise_factor_index)] += (
-                        (coeff**2) * term_twirl_variance * term_scale_factor**2
+                        (coeff**2) * term_twirl_var * (term_scale_factor**2)
                     )
 
                 (
@@ -816,7 +819,7 @@ class GateFolding(MitigationTask):
                     extrap_stds,
                 ) = _process_extrapolated_expectation_values(
                     noise_scaled_exp_vals,
-                    noise_scaled_ensemble_std,
+                    noise_scaled_std_errors,
                     observable_term,
                     noise_factors,
                     extrapolator,
@@ -856,7 +859,6 @@ class GateFolding(MitigationTask):
                 )
                 noise_factors_twirl_stds[(*bcast_index, noise_factor_index)] = np.sqrt(
                     noise_factors_twirl_variance[(*bcast_index, noise_factor_index)]
-                    / num_randomizations
                 )
             selected_extrapolators.append(selected_extrapolators_per_term)
 
@@ -993,7 +995,8 @@ class GateFolding(MitigationTask):
             - ``std``: the standard deviations of the extrapolated expectation values evaluated at the zero noise point.
             - ``evs_noise_factors``: expectation values calculated at the noise_factors points.
             - ``stds_noise_factors``: standard deviations calculated at the noise_factors points.
-            - ``stds_twirl_noise_factors``: standard deviations between different randomizations calculated at the
+            - ``stds_twirl_noise_factors``: standard errors of the mean estimated from the spread between
+                randomizations (from the shot noise for a single randomization), calculated at the
                 noise_factors points.
             - ``evs_extrapolated``: expectation values evaluated at the extrapolated_noise_factors points.
                 Set to None if ``extrapolated_noise_factors`` is None.

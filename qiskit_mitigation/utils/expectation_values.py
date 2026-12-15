@@ -681,7 +681,8 @@ def _compute_single_term_exp_val_with_twirl_variance(
         Tuple of (expectation_value, ensemble_variance, twirl_variance):
             - expectation_value: Mean expectation value across all shots
             - ensemble_variance: Variance treating all shots as a single ensemble
-            - twirl_variance: Variance of expectation values across twirls
+            - twirl_variance: Variance of expectation values across twirls. With postselection,
+              each twirl is weighted by its number of kept shots, as in ``expectation_value``.
     """
     z_term = _project_to_z(observable_term)
 
@@ -755,7 +756,67 @@ def _compute_single_term_exp_val_with_twirl_variance(
             out=np.full(num_randomizations, np.nan),
             where=shots_kept_per_rand > 0,
         )  # Shape: (num_randomizations,)
-        twirl_variance = np.nanvar(twirl_exp_vals, ddof=0)
+        kept_randomizations = int(np.count_nonzero(shots_kept_per_rand))
+        if kept_randomizations < 2 or np.all(shots_kept_per_rand == shots_kept_per_rand[0]):
+            twirl_variance = np.nanvar(twirl_exp_vals, ddof=0)
+        else:
+            # The expectation value weights each twirl by its number of kept shots, so the
+            # spread around it is weighted in the same way. Scaled such that it reduces to the
+            # unweighted variance when all twirls keep the same number of shots, and such that
+            # dividing it by ``kept_randomizations - 1`` gives the variance of the expectation
+            # value.
+            weights = shots_kept_per_rand / total_shots
+            twirl_variance = (
+                (kept_randomizations - 1)
+                * np.nansum(weights**2 * (twirl_exp_vals - exp_val) ** 2)
+                / (1 - np.sum(weights**2))
+            )
 
     # Ensure we always return numpy arrays (even for scalar results)
     return np.asarray(exp_val), np.asarray(ensemble_variance), np.asarray(twirl_variance)
+
+
+def _compute_single_term_variances_of_mean(
+    ensemble_variance: np.ndarray | float,
+    twirl_variance: np.ndarray | float,
+    num_randomizations: int,
+    shots_per_randomization: int,
+    postselect_mask: np.ndarray | None = None,
+) -> tuple[float, float]:
+    """Convert the variances of an observable term into variances of its expectation value.
+
+    Args:
+        ensemble_variance: Variance treating all kept shots as a single ensemble, as returned by
+            :func:`_compute_single_term_exp_val_with_twirl_variance`.
+        twirl_variance: Variance of the expectation values across twirls, as returned by
+            :func:`_compute_single_term_exp_val_with_twirl_variance`.
+        num_randomizations: The number of randomizations.
+        shots_per_randomization: The number of shots per randomization.
+        postselect_mask: Optional boolean array used for postselection. Shape must broadcast to
+            (num_randomizations, shots_per_randomization).
+
+    Returns:
+        Tuple of (ensemble_variance_of_mean, twirl_variance_of_mean), the squared standard errors
+        of the expectation value:
+            - ensemble_variance_of_mean: From the shot noise, treating all kept shots as a single
+              ensemble. NaN if no shot was kept.
+            - twirl_variance_of_mean: From the spread between the randomizations that kept at
+              least one shot. Equal to ``ensemble_variance_of_mean`` if fewer than two
+              randomizations kept shots, as there is no spread to estimate it from.
+    """
+    if postselect_mask is None:
+        kept_shots = num_randomizations * shots_per_randomization
+        kept_randomizations = num_randomizations
+    else:
+        kept = np.broadcast_to(postselect_mask, (num_randomizations, shots_per_randomization))
+        kept_shots = int(np.sum(kept))
+        kept_randomizations = int(np.count_nonzero(np.any(kept, axis=-1)))
+
+    ensemble_variance_of_mean = (
+        float(ensemble_variance) / kept_shots if kept_shots > 0 else float("nan")
+    )
+    if kept_randomizations > 1:
+        twirl_variance_of_mean = float(twirl_variance) / (kept_randomizations - 1)
+    else:
+        twirl_variance_of_mean = ensemble_variance_of_mean
+    return ensemble_variance_of_mean, twirl_variance_of_mean

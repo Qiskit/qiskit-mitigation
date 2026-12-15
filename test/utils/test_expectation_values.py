@@ -25,6 +25,7 @@ from qiskit.transpiler import generate_preset_pass_manager
 from qiskit_mitigation.utils.expectation_values import (
     CHAR_TO_Z_CHARS,
     _compute_single_term_exp_val_with_twirl_variance,
+    _compute_single_term_variances_of_mean,
     _convert_to_pauli,
     _find_measure_basis_to_observable_mapping,
     _project_to_z,
@@ -2000,6 +2001,43 @@ class TestComputeExpVal(unittest.TestCase):
         signs = np.zeros((2, 2), dtype=bool)  # parity = 0 for each randomization → no flip
         ev, _, _ = _compute_single_term_exp_val_with_twirl_variance("Z", data, signs=signs)
         np.testing.assert_allclose(ev, 1.0, atol=1e-10)
+
+    def test_variances_of_mean(self):
+        """The term variances are converted into variances of the expectation value."""
+        variances = _compute_single_term_variances_of_mean
+        # No postselection: 64 shots, 4 randomizations
+        np.testing.assert_allclose(variances(0.8, 0.02, 4, 16), (0.8 / 64, 0.02 / 3))
+        # Only the randomizations and shots that were kept are counted
+        mask = np.zeros((4, 16), dtype=bool)
+        mask[:2, :8] = True
+        np.testing.assert_allclose(variances(0.8, 0.02, 4, 16, mask), (0.8 / 16, 0.02 / 1))
+        # A single randomization with shots has no spread: fall back to the shot noise
+        np.testing.assert_allclose(variances(0.8, 0.8, 1, 16), (0.8 / 16, 0.8 / 16))
+        mask[1] = False
+        np.testing.assert_allclose(variances(0.8, 0.0, 4, 16, mask), (0.8 / 8, 0.8 / 8))
+        # No kept shots
+        self.assertTrue(np.all(np.isnan(variances(np.nan, np.nan, 4, 16, np.zeros((4, 16), bool)))))
+
+    def test_postselect_mask_unequal_kept_shots_weights_twirls(self):
+        """The twirl variance describes the shot-weighted expectation value that is returned."""
+        rng = np.random.default_rng(1)
+        num_rand, shots = 8, 64
+        keep_probability = np.array([0.05, 0.05, 0.1, 0.2, 0.9, 0.9, 1, 1])[:, None]
+        exp_vals, variances_of_mean = [], []
+        for _ in range(10000):
+            # Twirl-to-twirl variation of the outcome probability, and very uneven postselection
+            probability = np.clip(0.3 + 0.15 * rng.standard_normal((num_rand, 1)), 0.02, 0.98)
+            data = (rng.random((num_rand, shots)) < probability)[..., None]
+            mask = rng.random((num_rand, shots)) < keep_probability
+            exp_val, ens_var, twirl_var = _compute_single_term_exp_val_with_twirl_variance(
+                "Z", data, postselect_mask=mask
+            )
+            exp_vals.append(exp_val)
+            variances_of_mean.append(
+                _compute_single_term_variances_of_mean(ens_var, twirl_var, num_rand, shots, mask)[1]
+            )
+        # An unweighted twirl variance overestimates the empirical variance by about 17% here
+        np.testing.assert_allclose(np.mean(variances_of_mean), np.var(exp_vals), rtol=0.07)
 
     def test_postselect_mask_all_false_zero_shots(self):
         """When postselect_mask has no True values, total_shots is 0 and it should return NaNs."""

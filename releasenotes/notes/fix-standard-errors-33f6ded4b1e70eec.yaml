@@ -1,0 +1,11 @@
+---
+fixes:
+  - |
+    Fixed the standard errors of the extrapolated expectation values (``stds`` and
+    ``stds_extrapolated``) returned by :class:`.GateFolding` and :class:`.PEA`. They previously
+    depended on how well the model fit the data, and were non-finite when a model had as many
+    parameters as there were noise factors. The extrapolator selection may change as a result.
+  - |
+    Fixed the standard errors estimated from the spread between randomizations (``twirl_stds``
+    and ``stds_twirl_noise_factors``), which were underestimated, and were incorrect when
+    post-selection discarded a different number of shots in each randomization.

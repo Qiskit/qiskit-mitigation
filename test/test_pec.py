@@ -1840,5 +1840,33 @@ class TestPECSlc(unittest.TestCase):
             )
 
 
+class TestProcessBroadcastedExpectationValuesPECStds(unittest.TestCase):
+    """Tests for the stds of :meth:`PEC._process_broadcasted_expectation_values_pec`."""
+
+    def test_twirl_stds_with_postselection(self):
+        """The twirl stds are the standard error of the mean over the kept randomizations."""
+        gamma = 1.5
+        # Shape: (R, configs, S, bits) -> (4, 1, 16, 1), pec_signs shape: (R, configs, T)
+        rng = np.random.default_rng(5)
+        data = rng.random((4, 1, 16, 1)) < 0.3
+        pec_signs = np.array([0, 1, 0, 0], dtype=bool).reshape(4, 1, 1)
+        # The last randomization has no kept shots
+        postselect_mask = np.ones((4, 1, 16), dtype=bool)
+        postselect_mask[3] = False
+        _, stds, _ = PEC._process_broadcasted_expectation_values_pec(
+            data,
+            ObservablesArray([SparsePauliOp("Z")]),
+            param_shape=(1,),
+            param_basis_pairs=[((0,), "Z")],
+            pec_gamma=gamma,
+            pec_signs=pec_signs,
+            postselect_mask=postselect_mask,
+        )
+        # Signed <Z> of each kept randomization
+        signs = 1 - 2 * pec_signs[:3, 0, 0]
+        means = signs * np.mean(1 - 2 * data[:3, 0, :, 0], axis=-1)
+        np.testing.assert_allclose(stds, [gamma * np.std(means, ddof=1) / np.sqrt(3)], atol=1e-12)
+
+
 if __name__ == "__main__":
     unittest.main()

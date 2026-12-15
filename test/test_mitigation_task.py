@@ -1743,5 +1743,28 @@ class TestFindUniqueLayersWithObservables(unittest.TestCase):
         self.assertEqual(options, {"twirling_strategy": "active"})
 
 
+class TestProcessBroadcastedExpectationValuesStds(unittest.TestCase):
+    """Tests for the stds of :meth:`MitigationTask._process_broadcasted_expectation_values`."""
+
+    def test_twirl_stds_with_postselection(self):
+        """The twirl stds are the standard error of the mean over the kept randomizations."""
+        # Shape: (R, configs, S, bits) -> (4, 1, 16, 1)
+        rng = np.random.default_rng(3)
+        data = rng.random((4, 1, 16, 1)) < 0.3
+        # The last randomization has no kept shots
+        postselect_mask = np.ones((4, 1, 16), dtype=bool)
+        postselect_mask[3] = False
+        _, stds, _ = MitigationTask._process_broadcasted_expectation_values(
+            data,
+            ObservablesArray([SparsePauliOp("Z")]),
+            param_shape=(1,),
+            param_basis_pairs=[((0,), "Z")],
+            postselect_mask=postselect_mask,
+        )
+        # <Z> of each kept randomization
+        means = np.mean(1 - 2 * data[:3, 0, :, 0], axis=-1)
+        np.testing.assert_allclose(stds, [np.std(means, ddof=1) / np.sqrt(3)], atol=1e-12)
+
+
 if __name__ == "__main__":
     unittest.main()
