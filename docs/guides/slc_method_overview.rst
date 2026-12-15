@@ -37,7 +37,7 @@ Shaded lightcones are calculated and used in 5 steps:
    :alt: Prioritize and truncate
    :align: center
 
-5. Mitigate the truncated noise model. Using the [directed execution model](https://quantum.cloud.ibm.com/docs/guides/directed-execution-model) from Qiskit Runtime, specifying error terms to ignore during PEC sampling is straightforward. See the [tutorial](https://quantum.cloud.ibm.com/docs/tutorials/pec-with-shaded-lightcones) for details.
+5. Mitigate the truncated noise model. Using the [directed execution model](https://quantum.cloud.ibm.com/docs/ibm-quantum-compute/directed-execution-model) from Qiskit Runtime, specifying error terms to ignore during PEC sampling is straightforward. See the [tutorial](https://quantum.cloud.ibm.com/docs/tutorials/pec-with-shaded-lightcones) for details.
 
 .. image:: ../images/reduced_pec.png
    :alt: Reduced PEC
