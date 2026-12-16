@@ -22,9 +22,10 @@ from collections.abc import Sequence
 
 import numpy as np
 from qiskit import QuantumCircuit
+from qiskit.circuit import BoxOp, CircuitInstruction, Qubit
 from qiskit.exceptions import QiskitError
 from qiskit.quantum_info import Clifford, Pauli, PauliLindbladMap, PauliList
-from samplomatic.annotations import InjectionSite, InjectNoise
+from samplomatic.annotations import DressingMode, InjectionSite, InjectNoise, Twirl
 from samplomatic.utils import get_annotation
 
 # Instructions which do not affect commutation checks
@@ -93,19 +94,58 @@ def create_postselected_noise_mask(
                 f"noise_maps has no entry for {ref!r}, a layer of noisy_circuit. "
                 f"Its keys are {sorted(noise_maps)}."
             )
-        # Shade exactly where the channel acts -- before or after the box's gates.
-        if inject.site == InjectionSite.AFTER:
-            scales[inject.modifier_ref] = mask = _mask(
-                noise_maps[ref], sorted(qargs), bits, n, cache
-            )
-            kept_rates += noise_maps[ref].rates @ mask
-        _back(bits, operation, qargs, cache, n)
-        if inject.site != InjectionSite.AFTER:
-            scales[inject.modifier_ref] = mask = _mask(
-                noise_maps[ref], sorted(qargs), bits, n, cache
-            )
-            kept_rates += noise_maps[ref].rates @ mask
+        # Shade exactly where the channel acts within the box.
+        gates_before, gates_after = _split_at_noise(operation, inject.site)
+        _back_body(bits, gates_after, operation.body, qargs, cache, n)
+        scales[inject.modifier_ref] = mask = _mask(noise_maps[ref], sorted(qargs), bits, n, cache)
+        kept_rates += noise_maps[ref].rates @ mask
+        _back_body(bits, gates_before, operation.body, qargs, cache, n)
     return scales, float(np.exp(4 * kept_rates))
+
+
+def _split_at_noise(
+    box: BoxOp, site: InjectionSite
+) -> tuple[list[CircuitInstruction], list[CircuitInstruction]]:
+    """Split the body of a noisy box into the instructions before and after its noise.
+
+    The noise acts on one side of the box's *hard* content. The single-qubit gates that a box
+    absorbs into its dressing are not part of that, so with a left dressing and ``site="before"``,
+    or a right dressing and ``site="after"``, they are on the other side of the noise.
+    """
+    before = site == InjectionSite.BEFORE
+    twirl = get_annotation(box, Twirl)
+    noise_next_to_dressing = twirl is not None and twirl.dressing == (
+        DressingMode.LEFT if before else DressingMode.RIGHT
+    )
+    # Walk inwards from the side of the noise, the way samplomatic finds the gates to absorb.
+    absorbed: list[CircuitInstruction] = []
+    hard: list[CircuitInstruction] = []
+    hard_qubits: set[Qubit] = set()
+    for instruction in box.body if before else reversed(box.body):
+        if (
+            noise_next_to_dressing
+            and instruction.is_standard_gate()
+            and len(instruction.qubits) == 1
+            and hard_qubits.isdisjoint(instruction.qubits)
+        ):
+            absorbed.append(instruction)
+        else:
+            hard.append(instruction)
+            hard_qubits.update(instruction.qubits)
+    return (absorbed, hard) if before else (hard[::-1], absorbed[::-1])
+
+
+def _back_body(
+    bits: np.ndarray,
+    instructions: list[CircuitInstruction],
+    body: QuantumCircuit,
+    qargs: list[int],
+    cache: dict,
+    n: int,
+) -> None:
+    """Conjugate ``bits`` in place backward through some ``instructions`` of a box's ``body``."""
+    for sub in reversed(instructions):
+        _back(bits, sub.operation, [qargs[body.find_bit(q).index] for q in sub.qubits], cache, n)
 
 
 def _back(bits: np.ndarray, operation, qargs: list[int], cache: dict, n: int) -> None:
@@ -148,10 +188,7 @@ def _back(bits: np.ndarray, operation, qargs: list[int], cache: dict, n: int) ->
     if matrix is not None:
         bits[:, cols] = bits[:, cols] @ matrix % 2
     elif body is not None:
-        for sub in reversed(body.data):
-            _back(
-                bits, sub.operation, [qargs[body.find_bit(q).index] for q in sub.qubits], cache, n
-            )
+        _back_body(bits, list(body), body, qargs, cache, n)
     else:
         # Anticommutation with the axis is the symplectic product against its swapped-halves bits.
         axis = _ROTATION_AXES.get(operation.name, "")

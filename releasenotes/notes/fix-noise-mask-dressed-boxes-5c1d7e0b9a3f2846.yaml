@@ -1,0 +1,9 @@
+---
+fixes:
+  - |
+    Fixed :func:`~qiskit_mitigation.noise.create_postselected_noise_mask` for twirled boxes that
+    absorb single-qubit gates into their dressing on the side where the noise is injected, which are
+    left-dressed boxes with ``InjectNoise(site="before")`` and right-dressed boxes with
+    ``InjectNoise(site="after")``. The noise acts between those gates and the hard content of the
+    box, but the mask was computed as if it acted on the far side of them, so that generators could
+    be kept or discarded incorrectly.

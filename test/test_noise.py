@@ -21,7 +21,7 @@ from qiskit import QuantumCircuit
 from qiskit.circuit import BoxOp
 from qiskit.quantum_info import Clifford, PauliLindbladMap, PauliList, random_pauli_list
 from qiskit_mitigation.noise import create_postselected_noise_mask
-from samplomatic.annotations import InjectionSite, InjectNoise
+from samplomatic.annotations import InjectionSite, InjectNoise, Twirl
 
 # Two-qubit generator set used by the hand-worked tests, in ``to_sparse_list`` convention.
 _GENS = (("X", [0]), ("Z", [0]), ("X", [1]), ("Y", [1]), ("Z", [1]), ("XX", [0, 1]))
@@ -118,6 +118,63 @@ class TestComputeLocalScales(unittest.TestCase):
             scales, _ = create_postselected_noise_mask(circuit, {"layer": one_q}, ["Z"])
             np.testing.assert_array_equal(scales["mod"], expected, err_msg=str(site))
 
+    def test_dressed_boxes(self):
+        """The gates a box absorbs into its dressing are not part of its hard content, so they can
+        be on the other side of the noise than the rest of the body."""
+        gates = {"a": ("h", [0]), "b": ("cx", [0, 1]), "c": ("h", [1]), "d": ("sx", [2])}
+
+        def append(circuit, names):
+            for name in names:
+                gate, qargs = gates[name]
+                getattr(circuit, gate)(*qargs)
+            return circuit
+
+        rates = PauliLindbladMap.from_sparse_list(
+            [(pauli, [q], 0.01) for q in range(3) for pauli in "XYZ"], num_qubits=3
+        )
+        noise = QuantumCircuit(3)
+        for dressing, site, before, after in [
+            (None, "before", "", "abcd"),
+            (None, "after", "abcd", ""),
+            ("left", "before", "ad", "bc"),
+            ("left", "after", "abcd", ""),
+            ("right", "before", "", "abcd"),
+            ("right", "after", "ab", "cd"),
+        ]:
+            inject = _inject("layer", "mod", InjectionSite(site))
+            twirl = [Twirl(dressing=dressing)] if dressing else []
+            circuit = QuantumCircuit(3)
+            circuit.append(
+                BoxOp(append(noise.copy(), "abcd"), annotations=[*twirl, inject]), range(3)
+            )
+            # The same circuit, with the gates pulled out of the box to either side of the noise.
+            explicit = append(QuantumCircuit(3), before)
+            explicit.append(BoxOp(noise, annotations=[inject]), range(3))
+            append(explicit, after)
+            for detector in ("ZZX", "ZXZ", "YXY"):
+                with self.subTest(dressing=dressing, site=site, detector=detector):
+                    scales, cost = create_postselected_noise_mask(
+                        circuit, {"layer": rates}, [detector]
+                    )
+                    expected, expected_cost = _oracle(explicit, {"layer": rates}, [detector])
+                    np.testing.assert_array_equal(scales["mod"], expected["mod"])
+                    self.assertAlmostEqual(cost, expected_cost)
+
+    def test_dressing_stops_at_hard_content(self):
+        """A single-qubit gate behind a barrier is not absorbed into the dressing."""
+        body = QuantumCircuit(1)
+        body.h(0)
+        body.barrier()
+        body.h(0)
+        one_q = PauliLindbladMap.from_sparse_list([("X", [0], 0.01), ("Z", [0], 0.01)], 1)
+        for dressing, site in [("left", "before"), ("right", "after")]:
+            circuit = QuantumCircuit(1)
+            inject = _inject("layer", "mod", InjectionSite(site))
+            circuit.append(BoxOp(body, annotations=[Twirl(dressing=dressing), inject]), [0])
+            # The noise is next to the barrier, with one ``h`` on either side.
+            scales, _ = create_postselected_noise_mask(circuit, {"layer": one_q}, ["Z"])
+            np.testing.assert_array_equal(scales["mod"], [1.0, 0.0], err_msg=dressing)
+
     def test_measure_and_reset(self):
         """Z support passes measurements exactly; a reset erases earlier support so preceding
         generators survive; X/Y support crossing either instruction is loudly rejected."""
@@ -201,6 +258,15 @@ class TestComputeLocalScales(unittest.TestCase):
             expected, _ = create_postselected_noise_mask(without, {"layer": self.rates}, detectors)
             scales, _ = create_postselected_noise_mask(
                 with_rotations, {"layer": self.rates}, detectors
+            )
+            np.testing.assert_array_equal(scales["mod"], expected["mod"], err_msg=str(detectors))
+            # The same holds for rotations in a later box without noise.
+            empty = (QuantumCircuit(2), [0, 1], _inject("layer", "mod"))
+            expected, _ = create_postselected_noise_mask(
+                _boxed(2, [empty, (plain, [0, 1], None)]), {"layer": self.rates}, detectors
+            )
+            scales, _ = create_postselected_noise_mask(
+                _boxed(2, [empty, (body, [0, 1], None)]), {"layer": self.rates}, detectors
             )
             np.testing.assert_array_equal(scales["mod"], expected["mod"], err_msg=str(detectors))
         with self.assertRaisesRegex(ValueError, "anticommutes"):
