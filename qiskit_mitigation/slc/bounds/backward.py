@@ -159,7 +159,6 @@ def compute_backward_bounds(
         The backward-evolved unequal-time commutator bounds.
     """
     LOGGER.info("Evolving Pauli error terms backwards through the circuit.")
-    LOGGER.info("Modelling errors as though they happen *after* each noise layer.")
 
     circuit = remove_measure(circuit).inverse()
 

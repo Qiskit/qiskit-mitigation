@@ -45,6 +45,7 @@ from qiskit.quantum_info import (
 
 from .. import globals as slc_globals
 from ..utils import find_indices, iter_circuit
+from ..utils.boxes import split_box_at_noise
 from .light_cone import LightCone
 
 Bounds = dict[str, PauliLindbladMap]
@@ -152,7 +153,8 @@ def compute_bounds(
         norm_fn: the function implementing the specific unequal time commutator. It gets called
             as ``norm_fn(pauli, gates)`` for every Pauli error term, where ``gates`` are the
             non-Clifford gates within the light-cone that the error term must be evolved through.
-        backwards: whether to iterate over the ``circuit`` in reverse.
+        backwards: whether ``circuit`` is the inverse of the circuit that the annotations of its boxes
+            describe, as is the case when computing backward-evolved bounds.
         max_num_boxes: the maximum number of boxes for which to compute bounds. Bounds for any
             additional boxes will be given the trivial upper bound value of :math:`2.0`.
         num_processes: the number of parallel processes to use.
@@ -259,11 +261,11 @@ def compute_bounds(
             # skipping actual bound computation and limiting bound estimate to trivial value
             continue
 
-        if backwards:
-            # NOTE: we unroll the BoxOp immediately to allow gates contained within the box be
-            # pruned by the LightCone pass
-            for inst in circ_inst.operation.body[::-1]:
-                _handle_circuit_instruction(inst)
+        # NOTE: we unroll the BoxOp immediately to allow gates contained within the box be pruned by
+        # the LightCone pass. Since we iterate in reverse, we encounter the gates after the noise first.
+        gates_before, gates_after = split_box_at_noise(circ_inst.operation, inverted=backwards)
+        for inst in gates_after[::-1]:
+            _handle_circuit_instruction(inst)
 
         # Ensure that the noise model Pauli terms are defined on the entire width of the circuit.
         local_noise_terms = noise_terms.apply_layout(qargs, num_qubits=circuit.num_qubits)
@@ -291,11 +293,8 @@ def compute_bounds(
             )
             tasks.add(task)
 
-        if not backwards:
-            # NOTE: we unroll the BoxOp immediately to allow gates contained within the box be
-            # pruned by the LightCone pass
-            for inst in circ_inst.operation.body[::-1]:
-                _handle_circuit_instruction(inst)
+        for inst in gates_before[::-1]:
+            _handle_circuit_instruction(inst)
 
     total_num_tasks = len(tasks)
     LOGGER.debug(f"Total number of spawned tasks: {total_num_tasks}")
