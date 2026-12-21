@@ -24,7 +24,7 @@ from typing import cast
 
 import numpy as np
 from qiskit import QuantumCircuit
-from qiskit.circuit import Barrier, Operation
+from qiskit.circuit import Barrier, CircuitInstruction, Operation
 from qiskit.quantum_info import (
     PTM,
     Pauli,
@@ -36,6 +36,7 @@ from qiskit.quantum_info import (
 )
 
 from ..utils import find_indices, iter_circuit, remove_measure
+from ..utils.boxes import split_box_at_noise
 from .commutator_bounds import Bounds
 
 LOGGER = logging.getLogger(__name__)
@@ -223,6 +224,21 @@ def _pre_process_noise_model(
     return noise_model_wt1, noise_model_high
 
 
+def _evolve_by_instructions(
+    speed_limit_bounds: np.ndarray,
+    instructions: list[CircuitInstruction],
+    circuit: QuantumCircuit,
+) -> None:
+    """Evolve ``speed_limit_bounds`` through all ``instructions`` of ``circuit``, except barriers."""
+    for inst in instructions:
+        if isinstance(inst.operation, Barrier):
+            LOGGER.debug(f"Ignoring instruction of type '{type(inst.operation)}'")
+            continue
+
+        qargs = cast(list[int], find_indices(circuit, inst))
+        _evolve_by_gate(speed_limit_bounds, inst.operation, qargs)
+
+
 def tighten_with_speed_limit(
     bounds: Bounds,
     circuit: QuantumCircuit,
@@ -269,7 +285,6 @@ def tighten_with_speed_limit(
         pauli = observable
 
     LOGGER.info("Tightening bounds using information propagation speed limits")
-    LOGGER.info("Modelling errors as though they happen *after* each noise layer.")
 
     # convert pauli into array of speed_limit_bounds
     speed_limit_bounds = np.zeros((len(pauli), 3))
@@ -292,6 +307,9 @@ def tighten_with_speed_limit(
 
         assert noise_id is not None
 
+        gates_before, gates_after = split_box_at_noise(circ_inst.operation, inverted=True)
+        _evolve_by_instructions(speed_limit_bounds, gates_before, circuit_dg)
+
         wt1_mask, wt1_qubit_idx, wt1_xyz_type = noise_model_wt1[noise_id]
         wt1_qargs = np.array(qargs, dtype=int)[wt1_qubit_idx]
 
@@ -309,13 +327,6 @@ def tighten_with_speed_limit(
             *noise_model_high[noise_id],
         )
 
-        # Now evolve bounds through the gates in the box:
-        for inst in circ_inst.operation.body:
-            if isinstance(inst.operation, Barrier):
-                LOGGER.debug(f"Ignoring instruction of type '{type(inst.operation)}'")
-                continue
-
-            qargs = cast(list[int], find_indices(circuit_dg, inst))
-            _evolve_by_gate(speed_limit_bounds, inst.operation, qargs)
+        _evolve_by_instructions(speed_limit_bounds, gates_after, circuit_dg)
 
     return out_bounds
