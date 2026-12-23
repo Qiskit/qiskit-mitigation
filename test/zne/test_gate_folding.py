@@ -27,6 +27,7 @@ from qiskit.quantum_info import Pauli, SparsePauliOp
 from qiskit.transpiler import PassManager
 from qiskit_mitigation.postselection.passes import AddPostCircuitNonMarkovianErrorChecks
 from qiskit_mitigation.trex import TREX
+from qiskit_mitigation.zne.extrapolation import _process_extrapolated_expectation_values
 from qiskit_mitigation.zne.gate_folding import GateFolding
 from samplomatic.quantum_program import QuantumProgram, QuantumProgramResult
 from samplomatic.transpiler import generate_boxing_pass_manager
@@ -553,6 +554,33 @@ class TestCalculateExtrapolatedExpectationValues(unittest.TestCase):
             postselect_mask=postselect_mask,
         )
         self.assertEqual(len(res), 8)
+
+    def test_twirl_standard_errors_with_postselection(self):
+        """The fit and ``stds_twirl`` use the standard error over the kept randomizations."""
+        # Shape: (noise_factors, R, configs, S, bits) -> (3, 4, 1, 16, 1)
+        rng = np.random.default_rng(7)
+        data_5d = rng.random((3, 4, 1, 16, 1)) < 0.3
+        # The last randomization has no kept shots
+        postselect_mask = np.ones((3, 4, 1, 16), dtype=bool)
+        postselect_mask[:, 3] = False
+        # <Z> of each kept randomization, shape (noise_factors, 3)
+        means = np.mean(1 - 2 * data_5d[:, :3, 0, :, 0], axis=-1)
+        expected = np.std(means, axis=-1, ddof=1) / np.sqrt(3)
+
+        target = "qiskit_mitigation.zne.gate_folding._process_extrapolated_expectation_values"
+        with patch(target, wraps=_process_extrapolated_expectation_values) as fit:
+            res = GateFolding._calculate_extrapolated_expectation_values(
+                data_5d,
+                _obs("Z"),
+                param_shape=(1,),
+                param_basis_pairs=[((0,), "Z")],
+                noise_factors=NOISE_FACTORS,
+                extrapolated_noise_factors=[],
+                extrapolator=["linear"],
+                postselect_mask=postselect_mask,
+            )
+        np.testing.assert_allclose(fit.call_args.args[1], expected, atol=1e-12)
+        np.testing.assert_allclose(res[4], [expected], atol=1e-12)
 
 
 # ---------------------------------------------------------------------------

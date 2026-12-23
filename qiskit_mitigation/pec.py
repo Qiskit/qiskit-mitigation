@@ -46,6 +46,7 @@ from qiskit_mitigation.slc.utils import generate_noise_model_paulis
 from qiskit_mitigation.trex import TREX
 from qiskit_mitigation.utils.expectation_values import (
     _compute_single_term_exp_val_with_twirl_variance,
+    _compute_single_term_variances_of_mean,
     executor_expectation_values,
 )
 from qiskit_mitigation.utils.meas_qubits import (
@@ -465,7 +466,7 @@ class PEC(MitigationTask):
             A PubResult which contains ``evs`` and ``std`` as fields in its data, where ``evs`` are expectation values,
             and ``std`` are the standard deviation of the expectation values.
             If ``broadcast_obs_and_params`` is set to True, the data will contain also a ``twirl_stds`` field which is
-            the standard deviation between different randomizations.
+            the standard error estimated from the spread between different randomizations.
 
         Raises:
             ValueError: If the task's item result has no ``'_meas'`` key.
@@ -801,10 +802,9 @@ class PEC(MitigationTask):
 
         Returns:
             A tuple ``(exp_vals, stds, ensemble_stds)``, where ``exp_vals`` are expectation values,
-            ``stds`` are standard deviations, and ``ensemble_stds`` are ensemble standard errors.
-            ``stds`` is the variance between different randomizations, while ``ensemble_stds`` is
-            the variance of the expectation value with the shots from all the randomizations
-            combined.
+            ``stds`` are standard errors estimated from the spread between different
+            randomizations, and ``ensemble_stds`` are standard errors estimated from the shots of
+            all the randomizations combined.
 
         Raises:
             ValueError: If ``param_shape`` and ``observables.shape`` cannot be broadcasted against
@@ -813,7 +813,6 @@ class PEC(MitigationTask):
         # Get number of randomizations and shots per randomization
         num_randomizations = data.shape[0]
         shots_per_randomization = data.shape[-2]
-        total_shots = num_randomizations * shots_per_randomization
 
         # Build efficient lookup: param_ndindex -> list of (measurement_basis, config_idx)
         # This allows us to find all available measurement bases for a given parameter
@@ -881,26 +880,28 @@ class PEC(MitigationTask):
                     trex_scale_factors[observable_term] if trex_scale_factors is not None else 1
                 )
 
-                term_shots = np.sum(mask) if mask is not None else total_shots
+                # Variances of the term's expectation value. When there is a single
+                # randomization the two are equal.
+                term_ensemble_var, term_twirl_var = _compute_single_term_variances_of_mean(
+                    term_ensemble_variance,
+                    term_twirl_variance,
+                    num_randomizations,
+                    shots_per_randomization,
+                    postselect_mask=mask,
+                )
 
                 # Accumulate with coefficient
                 exp_val += coeff * term_exp_val * term_scale_factor
-                term_ensemble_var = (
-                    (coeff**2)
-                    * (term_ensemble_variance * pec_gamma**2 / term_shots)
-                    * (term_scale_factor**2)
-                    if term_shots > 0
-                    else np.nan
+                ensemble_variance += (
+                    (coeff**2) * term_ensemble_var * pec_gamma**2 * (term_scale_factor**2)
                 )
-                ensemble_variance += term_ensemble_var
-                twirl_variance += (coeff**2) * term_twirl_variance * term_scale_factor**2
+                twirl_variance += (
+                    (coeff**2) * term_twirl_var * pec_gamma**2 * (term_scale_factor**2)
+                )
 
             exp_vals[bcast_index] = exp_val * pec_gamma
             ensemble_stds[bcast_index] = np.sqrt(ensemble_variance)
-            if num_randomizations == 1:
-                stds[bcast_index] = ensemble_stds[bcast_index]
-            else:
-                stds[bcast_index] = np.sqrt(twirl_variance * pec_gamma**2 / num_randomizations)
+            stds[bcast_index] = np.sqrt(twirl_variance)
 
         return exp_vals, stds, ensemble_stds
 
@@ -999,7 +1000,7 @@ class PEC(MitigationTask):
             A PubResult which contains ``evs`` and ``std`` as fields in its data, where ``evs`` are expectation values,
             and ``std`` are the standard deviation of the expectation values.
             If ``broadcast_obs_and_params`` is set to True, the data will contain also a ``twirl_stds`` field which is
-            the standard deviation between different randomizations.
+            the standard error estimated from the spread between different randomizations.
 
         Raises:
             ValueError: If ``item_result`` has no ``'_meas'`` key.

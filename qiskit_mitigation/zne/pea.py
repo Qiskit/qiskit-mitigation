@@ -421,7 +421,8 @@ class PEA(MitigationTask):
             - ``std``: the standard deviations of the extrapolated expectation values evaluated at the zero noise point.
             - ``evs_noise_factors``: expectation values calculated at the noise_factors points.
             - ``stds_noise_factors``: standard deviations calculated at the noise_factors points.
-            - ``stds_twirl_noise_factors``: standard deviations between different randomizations calculated at the
+            - ``stds_twirl_noise_factors``: standard errors of the mean estimated from the spread between
+                randomizations (from the shot noise for a single randomization), calculated at the
                 noise_factors points.
             - ``evs_extrapolated``: expectation values evaluated at the extrapolated_noise_factors points.
                 Set to None if ``extrapolated_noise_factors`` is None.
@@ -594,7 +595,8 @@ class PEA(MitigationTask):
             - ``std``: the standard deviations of the extrapolated expectation values evaluated at the zero noise point.
             - ``evs_noise_factors``: expectation values calculated at the noise_factors points.
             - ``stds_noise_factors``: standard deviations calculated at the noise_factors points.
-            - ``stds_twirl_noise_factors``: standard deviations between different randomizations calculated at the
+            - ``stds_twirl_noise_factors``: standard errors of the mean estimated from the spread between
+                randomizations (from the shot noise for a single randomization), calculated at the
                 noise_factors points.
             - ``evs_extrapolated``: expectation values evaluated at the extrapolated_noise_factors points.
                 Set to None if ``extrapolated_noise_factors`` is None.
